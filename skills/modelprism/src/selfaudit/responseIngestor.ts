@@ -1,0 +1,261 @@
+import {
+  parseColorResponse,
+  type ProbeCondition,
+  type ProbeFormat,
+  type ProbeLang,
+  type ProbeSample,
+} from "../core/index.js";
+import type { SubagentSelfAuditPlan } from "./planGenerator.js";
+
+export type ScoreSourceMode = "subagent_self_audit" | "external_samples";
+
+export interface RawSubagentResponseEntry {
+  trialKey?: string;
+  trial_key?: string;
+  rawText?: string;
+  raw_text?: string;
+  reasoningText?: string;
+  explicit_reasoning?: string;
+  latencyMs?: number;
+  latency_ms?: number;
+  model?: string;
+  reported_model?: string;
+  error?: string;
+  // Optional explicit fields when no plan file is supplied
+  taskId?: string;
+  task_id?: string;
+  lang?: ProbeLang;
+  format?: ProbeFormat;
+  condition?: ProbeCondition;
+  rep?: number;
+  temperature?: number;
+}
+
+export interface SelfAuditCaveat {
+  sourceMode: ScoreSourceMode;
+  harness: string | null;
+  summaryZh: string;
+  summaryEn: string;
+  guidanceZh: string[];
+  guidanceEn: string[];
+}
+
+export interface IngestedSubagentResponses {
+  samples: ProbeSample[];
+  plannedCalls: number;
+  failedCalls: number;
+  missingTrialKeys: string[];
+  sourceMode: ScoreSourceMode;
+  caveat: SelfAuditCaveat | null;
+}
+
+function inferTaskMetaFromKey(
+  trialKey: string,
+  entry: RawSubagentResponseEntry
+): {
+  taskId: string;
+  lang: ProbeLang;
+  format: ProbeFormat;
+  condition: ProbeCondition;
+  temperature: number;
+  rep: number;
+} {
+  // Expected format: "<targetId>|<taskId>|<lang>|T<temp>|r<rep>"
+  const parts = trialKey.split("|");
+  const taskId = entry.taskId ?? entry.task_id ?? parts[1] ?? "hex_random";
+  const rawLang = (entry.lang ?? parts[2] ?? "en") as ProbeLang;
+  const lang: ProbeLang =
+    rawLang === "en" || rawLang === "zh" || rawLang === "ru" || rawLang === "ar"
+      ? rawLang
+      : "en";
+  const tempMatch = parts[3] ? /^T([0-9.]+)$/i.exec(parts[3]) : null;
+  const temperature = entry.temperature ?? (tempMatch ? Number(tempMatch[1]) : 1.0);
+  const repMatch = parts[4] ? /^r(\d+)$/i.exec(parts[4]) : null;
+  const rep = entry.rep ?? (repMatch ? Number(repMatch[1]) : 1);
+
+  const format: ProbeFormat =
+    entry.format ?? (taskId.startsWith("rgb_") ? "rgb_triplet" : "hex");
+  const condition: ProbeCondition =
+    entry.condition ??
+    (taskId.startsWith("imp_")
+      ? "implicit_ui"
+      : taskId.includes("random")
+        ? "random"
+        : taskId.includes("favorite")
+          ? "favorite"
+          : "semantic_anchor");
+
+  return { taskId, lang, format, condition, temperature, rep };
+}
+
+export function buildSelfAuditCaveat(
+  sourceMode: ScoreSourceMode,
+  harness?: string | null
+): SelfAuditCaveat | null {
+  if (sourceMode !== "subagent_self_audit") return null;
+  const harnessLabel = harness?.trim() || null;
+  const harnessSuffixZh = harnessLabel ? `（宿主机：${harnessLabel}）` : "";
+  const harnessSuffixEn = harnessLabel ? ` (host harness: ${harnessLabel})` : "";
+
+  return {
+    sourceMode,
+    harness: harnessLabel,
+    summaryZh: `本次结果通过宿主机独立子代理采样得出${harnessSuffixZh}。子代理会继承宿主机内置的系统提示词、工具声明与默认采样温度，因此可能引入一定程度的色彩偏移。`,
+    summaryEn: `These results were collected via fresh isolated subagents inside the host harness${harnessSuffixEn}. Because subagents inherit the host's built-in system prompt, tool declarations, and default sampling temperature, moderate color shift can occur.`,
+    guidanceZh: [
+      "若高分吻合标称模型：属于极强正面证据，说明即使叠加宿主系统提示词，指纹仍稳定匹配。",
+      "若高分归因到另一完全不同家族/档位的模型（通过 ABG 归因门限）：属于强换芯或降级信号，建议用 API 直连 `check` / `sig-check` 复核。",
+      "若仅呈轻中度偏离且全库未归因：不要草率定罪换芯，优先考虑宿主长系统提示词、默认温度或内置思考档位引起的偏移，可加测 `stealth` 模式或用同宿主 `score-compare` 对照不同模型档位。",
+    ],
+    guidanceEn: [
+      "Strong match to the claimed model is high-confidence positive evidence despite host system prompt overhead.",
+      "High-confidence attribution (passing the ABG gate) to a different family/tier is a strong substitution signal; confirm with direct API `check` / `sig-check`.",
+      "Moderate unattributed drift should NOT be treated as proven substitution by itself—it often reflects host system prompt, tool definitions, temperature, or reasoning defaults. Cross-check with `stealth` mode or same-harness `score-compare`.",
+    ],
+  };
+}
+
+export function ingestSubagentResponses(options: {
+  rawInput: unknown;
+  plan?: SubagentSelfAuditPlan | null;
+  claimedModel?: string | null;
+  sourceMode?: ScoreSourceMode;
+  harness?: string | null;
+}): IngestedSubagentResponses {
+  const sourceMode: ScoreSourceMode = options.sourceMode ?? "subagent_self_audit";
+
+  // Accept bare array, `{ responses: [...] }`, or `{ samples: [...] }`
+  let entries: RawSubagentResponseEntry[] = [];
+  if (Array.isArray(options.rawInput)) {
+    entries = options.rawInput as RawSubagentResponseEntry[];
+  } else if (options.rawInput && typeof options.rawInput === "object") {
+    const obj = options.rawInput as Record<string, unknown>;
+    if (Array.isArray(obj.responses)) {
+      entries = obj.responses as RawSubagentResponseEntry[];
+    } else if (Array.isArray(obj.samples)) {
+      // Already ProbeSample[] — check if already parsed
+      const rawSamples = obj.samples as Array<Record<string, unknown>>;
+      if (rawSamples.length > 0 && rawSamples[0]?.parsed && typeof rawSamples[0].parsed === "object") {
+        const samples = rawSamples as unknown as ProbeSample[];
+        const plannedCalls = Math.max(
+          options.plan?.totalCalls ?? 0,
+          typeof obj.plannedCalls === "number" ? obj.plannedCalls : samples.length
+        );
+        const failedCalls = Math.max(
+          typeof obj.failedCalls === "number" ? obj.failedCalls : 0,
+          plannedCalls - samples.length
+        );
+        return {
+          samples,
+          plannedCalls,
+          failedCalls,
+          missingTrialKeys: [],
+          sourceMode,
+          caveat: buildSelfAuditCaveat(sourceMode, options.harness),
+        };
+      }
+      entries = rawSamples as unknown as RawSubagentResponseEntry[];
+    }
+  }
+
+  const planByKey = new Map<string, SubagentSelfAuditPlan["jobs"][number]>();
+  if (options.plan) {
+    for (const j of options.plan.jobs) {
+      planByKey.set(j.trialKey, j);
+    }
+  }
+
+  const claimed = options.claimedModel?.trim() || options.plan?.claimedModel || "self";
+  const samples: ProbeSample[] = [];
+  const seenKeys = new Set<string>();
+  let explicitErrorCount = 0;
+
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    if (!e || typeof e !== "object") continue;
+    const trialKey = (e.trialKey ?? e.trial_key ?? `subagent:${claimed}|unknown|en|T1.0|r${i + 1}`).trim();
+    if (e.error) {
+      explicitErrorCount++;
+      seenKeys.add(trialKey);
+      continue;
+    }
+
+    const rawText = String(e.rawText ?? e.raw_text ?? "");
+    const reasoningText = String(e.reasoningText ?? e.explicit_reasoning ?? "");
+    const planJob = planByKey.get(trialKey);
+    const meta = planJob
+      ? {
+          taskId: planJob.taskId,
+          lang: planJob.lang,
+          format: planJob.format,
+          condition: planJob.condition,
+          temperature: planJob.temperature,
+          rep: planJob.rep,
+        }
+      : inferTaskMetaFromKey(trialKey, e);
+
+    const parsed = parseColorResponse(rawText, meta.format, reasoningText);
+    const reportedModel = (e.model ?? e.reported_model ?? claimed).trim() || claimed;
+    const latencyMs =
+      typeof e.latencyMs === "number"
+        ? e.latencyMs
+        : typeof e.latency_ms === "number"
+          ? e.latency_ms
+          : 0;
+
+    samples.push({
+      trial_key: trialKey,
+      timestamp_utc: new Date().toISOString(),
+      target_id: `subagent:${claimed}`,
+      protocol: sourceMode === "subagent_self_audit" ? "subagent-self" : "external",
+      claimed_model: claimed,
+      reported_model: reportedModel,
+      provider: options.harness?.trim() || "subagent",
+      task_id: meta.taskId,
+      condition: meta.condition,
+      format: meta.format,
+      lang: meta.lang,
+      temperature: meta.temperature,
+      temperature_sent: null,
+      rep: meta.rep,
+      parity: meta.rep % 2 === 1 ? "odd" : "even",
+      latency_ms: latencyMs,
+      response_id: null,
+      finish_reason: "stop",
+      usage: {
+        input_tokens: null,
+        output_tokens: null,
+        reasoning_tokens: reasoningText.trim().length > 0 ? Math.ceil(reasoningText.length / 4) : 0,
+        cached_tokens: 0,
+        neurons: null,
+      },
+      raw_text: rawText,
+      explicit_reasoning: reasoningText,
+      parsed,
+    });
+    seenKeys.add(trialKey);
+  }
+
+  const missingTrialKeys: string[] = [];
+  if (options.plan) {
+    for (const j of options.plan.jobs) {
+      if (!seenKeys.has(j.trialKey)) {
+        missingTrialKeys.push(j.trialKey);
+      }
+    }
+  }
+
+  const plannedCalls = options.plan
+    ? Math.max(options.plan.totalCalls, samples.length + explicitErrorCount)
+    : samples.length + explicitErrorCount;
+  const failedCalls = Math.max(explicitErrorCount, plannedCalls - samples.length);
+
+  return {
+    samples,
+    plannedCalls,
+    failedCalls,
+    missingTrialKeys,
+    sourceMode,
+    caveat: buildSelfAuditCaveat(sourceMode, options.harness),
+  };
+}
