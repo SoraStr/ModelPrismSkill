@@ -150,6 +150,23 @@ export function renderForensicsMarkdownReport(options: {
     if (sig) {
       lines.push(`- **${isZh ? "Claude 1-bit 签名校验" : "Claude 1-bit signature"}**：${explainSigCheckPlain(sig, locale)}`);
     }
+    const rareEv = ep.verdict.rareColorEvidence;
+    if (rareEv && rareEv.hits.length > 0) {
+      const hitStr = rareEv.hits
+        .map((h) =>
+          isZh
+            ? `\`${h.hex}\`（实测 ${h.queryCount} 次，参考 ${h.refCount} 次，全库仅 ${h.libraryModelCount}/${rareEv.librarySize} 模型出现）`
+            : `\`${h.hex}\` (${h.queryCount} in run, ${h.refCount} in ref, ${h.libraryModelCount}/${rareEv.librarySize} models)`
+        )
+        .join(isZh ? "、" : ", ");
+      lines.push(
+        `- **${isZh ? "稀有特征色佐证（不改分）" : "Rare signature color corroboration (display-only)"}**：${
+          isZh
+            ? `整体分布吻合 \`${rareEv.modelId}\`，同时命中高频稀有色 ${hitStr}。提示词注入也可改变模型行为，使其吐出稀有色。仅作为提示，请注意甄别。`
+            : `Overall distribution aligns with \`${rareEv.modelId}\` and hit recurring rare color ${hitStr}. Prompt injection can also alter model behavior and produce rare colors; treat this as a hint only.`
+        }`
+      );
+    }
     lines.push("");
   }
 

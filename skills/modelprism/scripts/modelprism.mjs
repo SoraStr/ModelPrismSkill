@@ -4280,7 +4280,7 @@ async function verifyEndpoint(options) {
   let effectiveTauMid = thresh.tauMid;
   let effectiveTauU0 = thresh.tauU0;
   const nextStage2Preset = resolveStage2Preset(void 0, options.samples, "independent");
-  const nextStage2Plan = {
+  const nextStage2Plan = options.recommendedStage2Override ?? {
     preset: nextStage2Preset,
     mode: nextStage2Preset === "stage2_confirm" ? "independent" : "append",
     calls: getPresetScheduleSpec(nextStage2Preset).expectedCalls
@@ -4609,6 +4609,12 @@ async function verifyEndpoint(options) {
       summary += dict.verdictSummaries.standardSmallBaselineHint(claimedRef.id, claimedRefMedianN);
     }
   }
+  const corroboratedModelId = insufficientData ? null : verdict === "match" && claimedRef ? claimedRef.id : verdict === "mismatch" && attributionConfirmed && topCandidate ? topCandidate.modelId : verdict === "unknown" && attributionGate.passed && topCandidate ? topCandidate.modelId : null;
+  const rareColorEvidence = findRareColorEvidence({
+    library,
+    samples: options.samples,
+    corroboratedModelId
+  });
   return {
     locale,
     verdict,
@@ -4642,7 +4648,8 @@ async function verifyEndpoint(options) {
     },
     permutationPValue,
     queryStats,
-    anomalies
+    anomalies,
+    ...rareColorEvidence ? { rareColorEvidence } : {}
   };
 }
 function selectCrossProviderHybridCutoff(thresholds, minMedianReps, nShared) {
@@ -4828,6 +4835,77 @@ async function compareEndpoints(options) {
     thresholdMetric: effMetricKey,
     samplingStats,
     anomalies
+  };
+}
+var libraryHexIndexCache = /* @__PURE__ */ new WeakMap();
+function getLibraryHexIndex(library) {
+  const cached = libraryHexIndexCache.get(library);
+  if (cached) return cached;
+  const index = /* @__PURE__ */ new Map();
+  for (const model of library.models) {
+    for (const cellMap of [model.cells, model.cotCells, model.implicitCells]) {
+      if (!cellMap) continue;
+      for (const cell of Object.values(cellMap)) {
+        for (const rgb of cell.rgb) {
+          const hx = rgbToHex(rgb);
+          let mm = index.get(hx);
+          if (!mm) {
+            mm = /* @__PURE__ */ new Map();
+            index.set(hx, mm);
+          }
+          mm.set(model.id, (mm.get(model.id) ?? 0) + 1);
+        }
+      }
+    }
+  }
+  libraryHexIndexCache.set(library, index);
+  return index;
+}
+function findRareColorEvidence(params) {
+  const { library, samples, corroboratedModelId } = params;
+  if (!corroboratedModelId || library.models.length < 10) return void 0;
+  const queryCounts = /* @__PURE__ */ new Map();
+  const queryCellsByHex = /* @__PURE__ */ new Map();
+  for (const s of samples) {
+    if (s.parsed?.status !== "valid" || !s.parsed.rgb) continue;
+    const hx = rgbToHex(s.parsed.rgb);
+    queryCounts.set(hx, (queryCounts.get(hx) ?? 0) + 1);
+    let cells = queryCellsByHex.get(hx);
+    if (!cells) {
+      cells = /* @__PURE__ */ new Set();
+      queryCellsByHex.set(hx, cells);
+    }
+    if (s.task_id && s.lang) {
+      cells.add(`${s.task_id}|${s.lang}`);
+    }
+  }
+  if (queryCounts.size === 0) return void 0;
+  const index = getLibraryHexIndex(library);
+  const hits = [];
+  for (const [hex, queryCount] of queryCounts.entries()) {
+    const mm = index.get(hex);
+    if (!mm) continue;
+    const libraryModelCount = mm.size;
+    const refCount = mm.get(corroboratedModelId) ?? 0;
+    if (libraryModelCount > 3 || refCount < 3) continue;
+    const qualifies = queryCount >= 2 || libraryModelCount === 1 && refCount >= 5 && queryCount >= 1;
+    if (!qualifies) continue;
+    hits.push({
+      hex,
+      queryCount,
+      refCount,
+      libraryModelCount,
+      cells: Array.from(queryCellsByHex.get(hex) ?? []).sort().slice(0, 4)
+    });
+  }
+  if (hits.length === 0) return void 0;
+  hits.sort(
+    (a, b) => a.libraryModelCount - b.libraryModelCount || b.queryCount - a.queryCount || b.refCount - a.refCount || a.hex.localeCompare(b.hex)
+  );
+  return {
+    modelId: corroboratedModelId,
+    librarySize: library.models.length,
+    hits: hits.slice(0, 3)
   };
 }
 
@@ -6348,6 +6426,15 @@ function renderForensicsMarkdownReport(options) {
     const sig = options.sigChecks?.[ep.label];
     if (sig) {
       lines.push(`- **${isZh ? "Claude 1-bit \u7B7E\u540D\u6821\u9A8C" : "Claude 1-bit signature"}**\uFF1A${explainSigCheckPlain(sig, locale)}`);
+    }
+    const rareEv = ep.verdict.rareColorEvidence;
+    if (rareEv && rareEv.hits.length > 0) {
+      const hitStr = rareEv.hits.map(
+        (h) => isZh ? `\`${h.hex}\`\uFF08\u5B9E\u6D4B ${h.queryCount} \u6B21\uFF0C\u53C2\u8003 ${h.refCount} \u6B21\uFF0C\u5168\u5E93\u4EC5 ${h.libraryModelCount}/${rareEv.librarySize} \u6A21\u578B\u51FA\u73B0\uFF09` : `\`${h.hex}\` (${h.queryCount} in run, ${h.refCount} in ref, ${h.libraryModelCount}/${rareEv.librarySize} models)`
+      ).join(isZh ? "\u3001" : ", ");
+      lines.push(
+        `- **${isZh ? "\u7A00\u6709\u7279\u5F81\u8272\u4F50\u8BC1\uFF08\u4E0D\u6539\u5206\uFF09" : "Rare signature color corroboration (display-only)"}**\uFF1A${isZh ? `\u6574\u4F53\u5206\u5E03\u543B\u5408 \`${rareEv.modelId}\`\uFF0C\u540C\u65F6\u547D\u4E2D\u9AD8\u9891\u7A00\u6709\u8272 ${hitStr}\u3002\u63D0\u793A\u8BCD\u6CE8\u5165\u4E5F\u53EF\u6539\u53D8\u6A21\u578B\u884C\u4E3A\uFF0C\u4F7F\u5176\u5410\u51FA\u7A00\u6709\u8272\u3002\u4EC5\u4F5C\u4E3A\u63D0\u793A\uFF0C\u8BF7\u6CE8\u610F\u7504\u522B\u3002` : `Overall distribution aligns with \`${rareEv.modelId}\` and hit recurring rare color ${hitStr}. Prompt injection can also alter model behavior and produce rare colors; treat this as a hint only.`}`
+      );
     }
     lines.push("");
   }
