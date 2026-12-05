@@ -6590,8 +6590,8 @@ async function generateSubagentAuditPlan(options = {}) {
     userPrompt: j.userPrompt,
     subagentPrompt: buildBlindSubagentPrompt(j.systemPrompt, j.userPrompt, spec.suite, j.lang)
   }));
-  const modeDescZh = spec.suite === "implicit_css" ? "\u9690\u5F0F\u524D\u7AEF CSS \u914D\u8272\u6A21\u5F0F\uFF08\u6297\u7F16\u7801\u52A9\u624B\u7CFB\u7EDF\u63D0\u793A\u8BCD\u5E72\u6270\uFF0C\u8986\u76D6 192/203 \u4E3B\u6D41\u6A21\u578B\uFF09" : "\u6807\u51C6\u8272\u5F69\u6307\u7EB9\u6A21\u5F0F\uFF08\u8986\u76D6\u5168\u5E93 203 \u4E2A\u6A21\u578B\uFF09";
-  const modeDescEn = spec.suite === "implicit_css" ? "Stealth implicit CSS mode (resilient to coding-agent system prompt bias, covers 192/203 models)" : "Standard color fingerprint mode (covers all 203 models in library)";
+  const modeDescZh = spec.suite === "implicit_css" ? "\u9690\u5F0F\u524D\u7AEF CSS \u914D\u8272\u6A21\u5F0F\uFF08\u6297\u7F16\u7801\u52A9\u624B\u7CFB\u7EDF\u63D0\u793A\u8BCD\u5E72\u6270\uFF0C\u8986\u76D6 194/205 \u4E3B\u6D41\u6A21\u578B\uFF09" : "\u6807\u51C6\u8272\u5F69\u6307\u7EB9\u6A21\u5F0F\uFF08\u8986\u76D6\u5168\u5E93 205 \u4E2A\u6A21\u578B\uFF09";
+  const modeDescEn = spec.suite === "implicit_css" ? "Stealth implicit CSS mode (resilient to coding-agent system prompt bias, covers 194/205 models)" : "Standard color fingerprint mode (covers all 205 models in library)";
   return {
     schemaVersion: "1.0.0",
     createdAt: (/* @__PURE__ */ new Date()).toISOString(),

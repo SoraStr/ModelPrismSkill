@@ -4,7 +4,7 @@
 >
 > 配套 Web 端主项目：[SoraStr/ModelPrism](https://github.com/SoraStr/ModelPrism) · 论文预印本 DOI：[10.5281/zenodo.24340930](https://doi.org/10.5281/zenodo.24340930)
 
-本仓库完全脱离主项目独立运行，内置 **203 个商用/开源模型双档参考指纹库**（含 192 个 Stealth 隐蔽探针基线、123 个 CoT 双档基线）与预构建单文件零依赖 Node.js CLI（`skills/modelprism/scripts/modelprism.mjs`），**安装即用，无需 `npm install`**。
+本仓库完全脱离主项目独立运行，内置 **205 个商用/开源模型双档参考指纹库**（含 194 个 Stealth 隐蔽探针基线、125 个 CoT 双档基线）与预构建单文件零依赖 Node.js CLI（`skills/modelprism/scripts/modelprism.mjs`），**安装即用，无需 `npm install`**。
 
 兼容 Claude Code、Codex、Cursor、Antigravity、OpenClaw 等所有支持 Agent Skills 规范的编程助手。
 
@@ -51,7 +51,7 @@ ModelPrismSkill/
         ├── SKILL.md                    # Agent Skill 主入口与工作流规范
         ├── README.md                   # Skill 详细 CLI 用法
         ├── package.json                # 零运行时依赖（仅开发/测试依赖）
-        ├── data/                       # 离线题库、阈值表、gzip 压缩 203 模型参考库
+        ├── data/                       # 离线题库、阈值表、gzip 压缩 205 模型参考库
         ├── references/                 # 论文原理、深度取证手册、CLI 完整参数参考
         ├── scripts/
         │   ├── modelprism.mjs          # 预构建零依赖单文件可执行 CLI
