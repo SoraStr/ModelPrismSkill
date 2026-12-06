@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { analyzeAuditForensics } from "../src/forensics/index.js";
 import {
   collectProbes,
   compareEndpoints,
@@ -320,5 +321,39 @@ describe("Standalone Core Engine Regression Suite", () => {
       locale: "zh-CN",
     });
     expect(cmpStd.lowBudgetScreening).toBeUndefined();
+
+    // 5. Subagent self-audit excludes all API channel/signature signals from composite match score
+    const subSamples = makeSamples(["en", "zh"], 1, 3).map((s) => ({
+      ...s,
+      response_id: "msg_0100OIlBADBASE58",
+      usage: { input_tokens: 4500, output_tokens: 8, reasoning_tokens: 0, cached_tokens: 4000, neurons: null },
+      anthropic_telemetry: {
+        has_thinking_block: true,
+        has_redacted_thinking: false,
+        thinking_signature_kind: "fake_uuid" as const,
+        thinking_signature_len: 36,
+      },
+    }));
+    const selfForensics = await analyzeAuditForensics({
+      endpoints: [
+        {
+          label: "openai/gpt-4o",
+          claimedModel: "openai/gpt-4o",
+          samples: subSamples,
+          plannedCalls: subSamples.length,
+          failedCalls: 0,
+        },
+      ],
+      library,
+      locale: "zh-CN",
+      sourceMode: "subagent_self_audit",
+      harness: "Antigravity",
+    });
+    const selfVerdict = selfForensics.endpoints[0].verdict;
+    expect(selfVerdict.verdict).toBe("match");
+    expect(selfVerdict.scoreBreakdown?.scoringMode).toBe("subagent_self_audit");
+    expect(selfVerdict.scoreBreakdown?.channelSignalsExcluded).toBe(true);
+    expect(selfVerdict.scoreBreakdown?.channelPenaltyApplied).toBe(0);
+    expect(selfVerdict.matchScore).toBeGreaterThanOrEqual(85);
   });
 });

@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import {
+  applySignatureCheckToReport,
   autoBindClaimedModel,
   buildProbeJobs,
   collectProbes,
@@ -50,6 +51,7 @@ import {
 import {
   explainComparePlain,
   explainProtocolFallbackPlain,
+  explainScoreBreakdownPlain,
   explainSigCheckPlain,
   explainVerdictPlain,
 } from "../report/plainLanguage.js";
@@ -513,6 +515,19 @@ async function runCli(argv: readonly string[]): Promise<number> {
         signal: controller.signal,
       });
 
+      let sigCheck: ThinkingSignatureCheckResult | undefined;
+      if (
+        getBoolFlag(args, "with-sig") &&
+        (res.protocolUsed === "anthropic-messages" || isClaudeFamilyModel(model))
+      ) {
+        logProgress(quiet, `Running Claude 1-bit signature verification on ${model}...`);
+        sigCheck = await verifyEndpointThinkingSignature(
+          { baseUrl, apiKey, model, protocol: "anthropic-messages", extraHeaders },
+          { transport: "direct", timeoutMs, signal: controller.signal }
+        );
+        res.report = applySignatureCheckToReport(res.report, sigCheck);
+      }
+
       const forensics = await analyzeAuditForensics({
         endpoints: [
           {
@@ -528,19 +543,8 @@ async function runCli(argv: readonly string[]): Promise<number> {
         thresholds: res.thresholds,
         locale,
         sourceMode: "live_probe",
+        ...(sigCheck ? { sigChecks: { [model]: sigCheck } } : {}),
       });
-
-      let sigCheck: ThinkingSignatureCheckResult | undefined;
-      if (
-        getBoolFlag(args, "with-sig") &&
-        (res.protocolUsed === "anthropic-messages" || isClaudeFamilyModel(model))
-      ) {
-        logProgress(quiet, `Running Claude 1-bit signature verification on ${model}...`);
-        sigCheck = await verifyEndpointThinkingSignature(
-          { baseUrl, apiKey, model, protocol: "anthropic-messages", extraHeaders },
-          { transport: "direct", timeoutMs, signal: controller.signal }
-        );
-      }
 
       let reportMdAbs: string | undefined;
       if (reportMdPath) {
@@ -565,6 +569,7 @@ async function runCli(argv: readonly string[]): Promise<number> {
         protocolUsed: res.protocolUsed,
         ...(res.protocolFallbackFrom ? { protocolFallbackFrom: res.protocolFallbackFrom } : {}),
         plainSummary: explainVerdictPlain(res.report, locale),
+        scoreBreakdownPlain: explainScoreBreakdownPlain(res.report.scoreBreakdown, locale),
         plannedCalls: res.plannedCalls,
         failedCalls: res.failedCalls,
         firstError: res.firstError,
@@ -713,6 +718,7 @@ async function runCli(argv: readonly string[]): Promise<number> {
             { baseUrl, apiKey, model: m, protocol: "anthropic-messages", extraHeaders },
             { transport: "direct", timeoutMs, signal: controller.signal }
           );
+          res.report = applySignatureCheckToReport(res.report, sigChecks[m]);
         }
 
         endpointsArchive.push({
@@ -734,6 +740,7 @@ async function runCli(argv: readonly string[]): Promise<number> {
         library,
         locale,
         sourceMode: "live_probe",
+        ...(Object.keys(sigChecks).length > 0 ? { sigChecks } : {}),
       });
 
       const crossSigChecks: Array<{ modelA: string; modelB: string; result: CrossSignatureCheckResult }> = [];
@@ -1122,6 +1129,9 @@ async function runCli(argv: readonly string[]): Promise<number> {
         failedCalls,
         missingTrialKeysCount: ingested.missingTrialKeys.length,
         plainSummary: epSummary ? explainVerdictPlain(epSummary.verdict, locale) : "",
+        scoreBreakdownPlain: epSummary
+          ? explainScoreBreakdownPlain(epSummary.verdict.scoreBreakdown, locale)
+          : null,
         caveat: ingested.caveat,
         report: epSummary?.verdict ?? null,
         forensics: {

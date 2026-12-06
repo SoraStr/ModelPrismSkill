@@ -11,6 +11,7 @@ import {
   explainDispersionPlain,
   explainDistanceMetricPlain,
   explainProtocolFallbackPlain,
+  explainScoreBreakdownPlain,
   explainSigCheckPlain,
   explainVerdictPlain,
 } from "./plainLanguage.js";
@@ -97,8 +98,8 @@ export function renderForensicsMarkdownReport(options: {
   lines.push("");
   lines.push(
     isZh
-      ? "| 标称模型 | 有效/计划样本 | 得分 | 纯色距(标称) | 超散度 Δ | 延迟中位 | 通俗结论 |"
-      : "| Claimed Model | Valid/Planned | Score | Pure Color Dist | Excess Δ | Med Latency | Plain Verdict |"
+      ? "| 标称模型 | 有效/计划样本 | 综合匹配度 | 纯色距(标称) | 超散度 Δ | 延迟中位 | 通俗结论 |"
+      : "| Claimed Model | Valid/Planned | Composite Score | Pure Color Dist | Excess Δ | Med Latency | Plain Verdict |"
   );
   lines.push("| :--- | :---: | :---: | :---: | :---: | :---: | :--- |");
 
@@ -123,6 +124,10 @@ export function renderForensicsMarkdownReport(options: {
     lines.push("");
     lines.push(`- ${explainVerdictPlain(ep.verdict, locale)}`);
     if (!ep.verdict.insufficientData) {
+      const scorePlain = explainScoreBreakdownPlain(ep.verdict.scoreBreakdown, locale);
+      if (scorePlain) {
+        lines.push(`- **${isZh ? "综合匹配度拆解" : "Score Breakdown"}**：${scorePlain}`);
+      }
       const uVal = ep.verdict.claimedModelResolved?.metrics.u_reg_clipped ?? null;
       const tau = ep.verdict.thresholdUsed?.tauMid ?? 0.059;
       lines.push(`- **${isZh ? "距离白话解读" : "Distance"}**：${explainDistanceMetricPlain(uVal, tau, locale)}`);

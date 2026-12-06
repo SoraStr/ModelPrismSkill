@@ -3825,6 +3825,7 @@ async function crossVerifyThinkingSignature(sourceTarget, verifierTarget, option
 }
 
 // skills/modelprism/src/core/verdict.ts
+var CHANNEL_PURITY_POOL_CAP = 15;
 function distanceToMatchScore(energyReg, tauMid) {
   if (!Number.isFinite(energyReg)) return 0;
   if (energyReg <= 0) return 100;
@@ -3834,6 +3835,270 @@ function distanceToMatchScore(energyReg, tauMid) {
   }
   const excess = energyReg - safeTau;
   return Math.max(0, Math.min(67, Math.round(67 * Math.exp(-5.5 * excess))));
+}
+function distanceToCompositeColorScore(dist, tauMid) {
+  if (!Number.isFinite(dist)) return 0;
+  if (dist <= 0) return 100;
+  const safeTau = Number.isFinite(tauMid) && tauMid > 0 ? tauMid : 0.0987;
+  const ratio = dist / safeTau;
+  if (ratio <= 1) {
+    return Math.max(75, Math.min(100, Math.round(100 - 25 * ratio)));
+  }
+  return Math.max(0, Math.min(74, Math.round(74 * Math.exp(-0.65 * (ratio - 1)))));
+}
+function severityRank(s) {
+  return s === "critical" ? 3 : s === "warning" ? 2 : 1;
+}
+function composeFinalScoreFromBase(params) {
+  const {
+    scoringMode,
+    locale,
+    verdict,
+    baseColorScore,
+    primaryColorScore,
+    hybridColorScore,
+    anomalies,
+    attributionGate,
+    permutationPValue,
+    signatureCheck,
+    isQuickBudget,
+    extraHardCap,
+    extraAdjustments
+  } = params;
+  const zh = locale === "zh-CN";
+  const isSelfAudit = scoringMode === "subagent_self_audit";
+  const channelPenaltyCap = isSelfAudit ? 0 : CHANNEL_PURITY_POOL_CAP;
+  const byCode = /* @__PURE__ */ new Map();
+  for (const a of anomalies) {
+    const prev = byCode.get(a.code);
+    if (!prev || severityRank(a.severity) > severityRank(prev.severity)) {
+      byCode.set(a.code, a);
+    }
+  }
+  const adjustments = [...extraAdjustments ?? []];
+  const hardCaps = [];
+  if (byCode.has("probe_interception_pong")) {
+    hardCaps.push({
+      code: "cap_probe_pong",
+      cap: 15,
+      label: zh ? "\u63A2\u9488\u88AB\u622A\u80E1\u8FD4\u56DE pong" : "Probe intercepted with pong"
+    });
+  }
+  if (extraHardCap) {
+    hardCaps.push({
+      code: extraHardCap.code,
+      cap: extraHardCap.cap,
+      label: zh ? extraHardCap.labelZh : extraHardCap.labelEn
+    });
+  }
+  if (attributionGate?.reason === "excess_dispersion" || attributionGate?.excessDispersion != null && attributionGate.excessDispersion > ABG_CORE_MAX_EXCESS_DISPERSION) {
+    hardCaps.push({
+      code: "cap_excess_dispersion",
+      cap: 55,
+      label: zh ? "\u8272\u5F69\u5206\u5E03\u8D85\u6563\u5EA6\u504F\u9AD8\uFF08\u7591\u4F3C\u6DF7\u6D41\uFF09" : "Elevated color dispersion (possible mixing)"
+    });
+  }
+  if (!isSelfAudit) {
+    if (byCode.has("mixed_upstream_telemetry")) {
+      hardCaps.push({
+        code: "cap_mixed_upstream",
+        cap: 55,
+        label: zh ? "\u68C0\u6D4B\u5230\u6DF7\u5408\u4E0A\u6E38\u9065\u6D4B\u7279\u5F81" : "Mixed upstream telemetry detected"
+      });
+    }
+    if (byCode.has("response_caching_suspect") || byCode.has("low_entropy_replay_suspect")) {
+      hardCaps.push({
+        code: "cap_cache_replay",
+        cap: 55,
+        label: zh ? "\u7591\u4F3C\u7F13\u5B58\u6216\u4F4E\u71B5\u91CD\u653E" : "Suspected cache/low-entropy replay"
+      });
+    }
+  }
+  if (verdict === "unknown" && attributionGate && !attributionGate.passed) {
+    hardCaps.push({
+      code: "cap_unattributed_blind",
+      cap: 58,
+      label: zh ? "\u672A\u901A\u8FC7\u5E93\u5185\u5F52\u56E0\u95E8\u9650" : "Below library attribution gate"
+    });
+  }
+  let runningScore = baseColorScore;
+  if (verdict === "match" && hardCaps.length === 0) {
+    if (permutationPValue !== null && permutationPValue >= 0.25) {
+      runningScore += 3;
+      adjustments.push({
+        code: "permutation_strong",
+        category: "confidence",
+        delta: 3,
+        label: zh ? "\u7F6E\u6362\u68C0\u9A8C\u9AD8\u5EA6\u4E00\u81F4" : "Permutation test strongly consistent"
+      });
+    } else if (permutationPValue !== null && permutationPValue >= 0.1) {
+      runningScore += 1;
+      adjustments.push({
+        code: "permutation_consistent",
+        category: "confidence",
+        delta: 1,
+        label: zh ? "\u7F6E\u6362\u68C0\u9A8C\u4E00\u81F4" : "Permutation test consistent"
+      });
+    }
+    if (!isSelfAudit && signatureCheck?.status === "verified_strict") {
+      runningScore += 4;
+      adjustments.push({
+        code: "sig_verified_strict",
+        category: "confidence",
+        delta: 4,
+        label: zh ? "1-bit \u601D\u8003\u7B7E\u540D\u9A8C\u7B7E\u901A\u8FC7" : "1-bit thinking signature verified"
+      });
+    }
+  }
+  let channelPenaltyRaw = 0;
+  let channelPenaltyApplied = 0;
+  if (!isSelfAudit) {
+    const channelItems = [];
+    if (signatureCheck?.status === "forged_uuid_signature" || byCode.has("forged_thinking_signature")) {
+      channelItems.push({
+        code: "channel_forged_signature",
+        penalty: 8,
+        label: zh ? "\u975E\u539F\u751F\u601D\u8003\u7B7E\u540D\uFF08\u975E\u7EAF\u5B98\u8F6C\uFF09" : "Non-native thinking signature"
+      });
+    } else if (signatureCheck?.status === "ignored_by_proxy") {
+      channelItems.push({
+        code: "channel_signature_ignored",
+        penalty: 8,
+        label: zh ? "\u601D\u8003\u7B7E\u540D\u6821\u9A8C\u88AB\u4EE3\u7406\u653E\u884C" : "Thinking signature ignored by proxy"
+      });
+    }
+    const inj = byCode.get("injected_system_prompt");
+    if (inj) {
+      const heavy = inj.severity === "warning" || inj.severity === "critical";
+      channelItems.push({
+        code: heavy ? "channel_prompt_injection_heavy" : "channel_prompt_injection_mild",
+        penalty: heavy ? 10 : 6,
+        label: heavy ? zh ? "\u7CFB\u7EDF\u63D0\u793A\u8BCD\u5F3A\u6CE8\u5165" : "Heavy system prompt injection" : zh ? "\u8F7B\u5EA6\u7CFB\u7EDF\u63D0\u793A\u8BCD\u6CE8\u5165" : "Mild system prompt injection"
+      });
+    } else if (byCode.has("hidden_token_overhead")) {
+      channelItems.push({
+        code: "channel_hidden_token_overhead",
+        penalty: 5,
+        label: zh ? "\u5B58\u5728\u9690\u85CF Token \u5F00\u9500" : "Hidden token overhead"
+      });
+    }
+    if (byCode.has("non_canonical_anthropic_id") || byCode.has("thinking_signature_size_anomaly")) {
+      channelItems.push({
+        code: "channel_telemetry_shape",
+        penalty: 4,
+        label: zh ? "\u975E\u6807\u51C6 ID \u6216\u7B7E\u540D\u4F53\u79EF\u5F02\u5E38" : "Non-canonical ID or signature shape"
+      });
+    }
+    if (byCode.has("reported_model_mismatch")) {
+      channelItems.push({
+        code: "channel_reported_model_mismatch",
+        penalty: 10,
+        label: zh ? "\u63A5\u53E3\u8FD4\u56DE\u6A21\u578B\u540D\u51B2\u7A81" : "Reported model mismatch"
+      });
+    }
+    for (const item of channelItems) {
+      channelPenaltyRaw += item.penalty;
+      adjustments.push({
+        code: item.code,
+        category: "channel_purity",
+        delta: -item.penalty,
+        label: item.label
+      });
+    }
+    channelPenaltyApplied = Math.min(channelPenaltyCap, channelPenaltyRaw);
+    if (channelPenaltyRaw > channelPenaltyCap) {
+      adjustments.push({
+        code: "channel_purity_pool_cap",
+        category: "channel_purity",
+        delta: channelPenaltyRaw - channelPenaltyCap,
+        label: zh ? `\u975E\u5B98\u8F6C\u6263\u5206\u6C60\u5C01\u9876\uFF08\u6700\u591A -${channelPenaltyCap}\uFF09` : `Channel-purity cap (max -${channelPenaltyCap})`
+      });
+    }
+    runningScore -= channelPenaltyApplied;
+  }
+  let effectiveCap = null;
+  if (hardCaps.length > 0) {
+    hardCaps.sort((a, b) => a.cap - b.cap);
+    const binding = hardCaps[0];
+    for (const hc of hardCaps) {
+      adjustments.push({
+        code: hc.code,
+        category: "integrity_cap",
+        delta: 0,
+        cap: hc.cap,
+        label: hc.label
+      });
+    }
+    if (runningScore > binding.cap) {
+      runningScore = binding.cap;
+      effectiveCap = binding.cap;
+    }
+  } else if (isQuickBudget && (isSelfAudit || signatureCheck?.status !== "verified_strict") && runningScore > 96) {
+    runningScore = 96;
+    effectiveCap = 96;
+    adjustments.push({
+      code: "cap_quick_budget",
+      category: "confidence",
+      delta: 0,
+      cap: 96,
+      label: zh ? "\u5FEB\u901F\u91C7\u6837\u7F6E\u4FE1\u4E0A\u9650" : "Quick-sampling confidence cap"
+    });
+  }
+  const finalScore = Math.max(0, Math.min(100, Math.round(runningScore)));
+  return {
+    scoringMode,
+    channelSignalsExcluded: isSelfAudit,
+    baseColorScore,
+    primaryColorScore,
+    hybridColorScore,
+    channelPenaltyRaw,
+    channelPenaltyApplied,
+    channelPenaltyCap,
+    adjustments,
+    effectiveCap,
+    finalScore
+  };
+}
+function applySignatureCheckToReport(report, signatureCheck) {
+  if (!signatureCheck || report.insufficientData || report.insufficientReference) {
+    return report;
+  }
+  const existing = report.scoreBreakdown;
+  if (!existing || existing.channelSignalsExcluded) {
+    return report;
+  }
+  const isQuickBudget = report.queryStats.activeCells <= 12 && report.stageUsed !== "stage2";
+  const nextBreakdown = composeFinalScoreFromBase({
+    scoringMode: "endpoint",
+    locale: report.locale,
+    verdict: report.verdict,
+    baseColorScore: existing.baseColorScore,
+    primaryColorScore: existing.primaryColorScore,
+    hybridColorScore: existing.hybridColorScore,
+    anomalies: report.anomalies,
+    attributionGate: report.attributionGate,
+    permutationPValue: report.permutationPValue,
+    signatureCheck,
+    isQuickBudget
+  });
+  let headline = report.headline;
+  if (report.verdict === "match" && report.claimedModelResolved) {
+    const dict = getDictionary(report.locale);
+    const hasSurfaceDrift = report.claimedModelResolved.metrics.hex_jsd >= 0.35;
+    headline = hasSurfaceDrift ? dict.verdictHeadlines.matchWithSurfaceDrift(
+      report.claimedModelResolved.modelId,
+      nextBreakdown.finalScore
+    ) : dict.verdictHeadlines.match(
+      report.claimedModelResolved.modelId,
+      nextBreakdown.finalScore
+    );
+  }
+  return {
+    ...report,
+    matchScore: nextBreakdown.finalScore,
+    scoreBreakdown: nextBreakdown,
+    headline
+  };
 }
 function classifyAttributionMode(queryCells) {
   const keys = Object.keys(queryCells);
@@ -4609,6 +4874,78 @@ async function verifyEndpoint(options) {
       summary += dict.verdictSummaries.standardSmallBaselineHint(claimedRef.id, claimedRefMedianN);
     }
   }
+  const scoringMode = options.scoringMode ?? "endpoint";
+  const rawColorMatchScore = matchScore;
+  let scoreBreakdown;
+  if (!insufficientData && !insufficientReference) {
+    let baseColorScore = 0;
+    let primaryColorScore = null;
+    let hybridColorScore = null;
+    if (claimedRef && claimedCandidate) {
+      const resolvedClaimed = effClaimed ?? candidateEffectiveMetric(claimedCandidate.metrics, thresh);
+      primaryColorScore = distanceToCompositeColorScore(resolvedClaimed.dist, resolvedClaimed.tau);
+      hybridColorScore = distanceToCompositeColorScore(
+        claimedCandidate.metrics.hybrid,
+        thresh.tauHybrid
+      );
+      baseColorScore = Math.round(0.7 * primaryColorScore + 0.3 * hybridColorScore);
+      if (verdict === "match") {
+        baseColorScore = Math.max(75, baseColorScore);
+      } else if (verdict === "suspicious") {
+        baseColorScore = Math.max(55, Math.min(74, baseColorScore));
+      } else if (verdict === "mismatch") {
+        baseColorScore = Math.min(58, baseColorScore);
+      }
+    } else if (sameModelVariant && topCandidate) {
+      const effTop = candidateEffectiveMetric(topCandidate.metrics, thresh);
+      primaryColorScore = distanceToCompositeColorScore(effTop.dist, effTop.tau);
+      hybridColorScore = distanceToCompositeColorScore(
+        topCandidate.metrics.hybrid,
+        thresh.tauHybrid
+      );
+      baseColorScore = Math.max(
+        55,
+        Math.min(74, Math.round(0.7 * primaryColorScore + 0.3 * hybridColorScore))
+      );
+    } else if (topCandidate) {
+      const attrTop = attributionCompositeRatio(
+        topCandidate.metrics,
+        thresh.tauEnergy,
+        thresh.tauHybrid
+      );
+      primaryColorScore = distanceToCompositeColorScore(
+        topCandidate.metrics.energy_reg,
+        thresh.tauEnergy
+      );
+      hybridColorScore = distanceToCompositeColorScore(
+        topCandidate.metrics.hybrid,
+        thresh.tauHybrid
+      );
+      baseColorScore = distanceToCompositeColorScore(
+        attrTop * thresh.tauEnergy,
+        thresh.tauEnergy
+      );
+    }
+    const isQuickBudget = queryCellKeys.length <= 12 && thresh.stageUsed !== "stage2";
+    scoreBreakdown = composeFinalScoreFromBase({
+      scoringMode,
+      locale,
+      verdict,
+      baseColorScore,
+      primaryColorScore,
+      hybridColorScore,
+      anomalies,
+      attributionGate,
+      permutationPValue,
+      signatureCheck: scoringMode === "endpoint" ? options.signatureCheck : null,
+      isQuickBudget
+    });
+    matchScore = scoreBreakdown.finalScore;
+    if (verdict === "match" && claimedRef && claimedCandidate) {
+      const hasSurfaceDrift = claimedCandidate.metrics.hex_jsd >= 0.35;
+      headline = hasSurfaceDrift ? dict.verdictHeadlines.matchWithSurfaceDrift(claimedRef.id, matchScore) : dict.verdictHeadlines.match(claimedRef.id, matchScore);
+    }
+  }
   const corroboratedModelId = insufficientData ? null : verdict === "match" && claimedRef ? claimedRef.id : verdict === "mismatch" && attributionConfirmed && topCandidate ? topCandidate.modelId : verdict === "unknown" && attributionGate.passed && topCandidate ? topCandidate.modelId : null;
   const rareColorEvidence = findRareColorEvidence({
     library,
@@ -4619,6 +4956,8 @@ async function verifyEndpoint(options) {
     locale,
     verdict,
     matchScore,
+    rawColorMatchScore,
+    ...scoreBreakdown ? { scoreBreakdown } : {},
     headline,
     summary,
     claimedModelInput: options.claimedModel,
@@ -4774,13 +5113,30 @@ async function compareEndpoints(options) {
     effTauMid = effMetricKey === "u_reg_clipped" ? sameGatewayTauMid : minMedianReps >= 5 ? nShared <= 12 ? thresholds.cutoffs.B10_stage2.energy_reg.tau_mid : thresholds.cutoffs.B6v6.energy_reg.tau_mid : nShared <= 12 ? thresholds.cutoffs.B10_stage1.energy_reg.tau_mid : thresholds.cutoffs.B3v3.energy_reg.tau_mid;
     driftMax = effTauMid * 1.5;
   }
-  const similarityScore = distanceToMatchScore(distPrimary, effTauMid);
+  const rawSimilarityScore = distanceToMatchScore(distPrimary, effTauMid);
   const lowBudgetScreening = compareMode === "cross_provider" && nShared <= 12;
   let verdict;
-  let headline;
-  let summary;
   if (compareMode === "cross_provider" ? distPrimary <= effTauMid : distPrimary <= effTauMid && agg.metrics.hex_jsd < 0.35) {
     verdict = "same_model";
+  } else if (distPrimary <= driftMax) {
+    verdict = "drifted";
+  } else {
+    verdict = "different_model";
+  }
+  let similarityScore = distanceToCompositeColorScore(distPrimary, effTauMid);
+  if (verdict === "same_model") {
+    if (pVal !== null && pVal >= 0.25) similarityScore += 3;
+    else if (pVal !== null && pVal >= 0.1) similarityScore += 1;
+    const cap = lowBudgetScreening ? 92 : 100;
+    similarityScore = Math.max(75, Math.min(cap, similarityScore));
+  } else if (verdict === "drifted") {
+    similarityScore = Math.max(50, Math.min(74, similarityScore));
+  } else {
+    similarityScore = Math.max(0, Math.min(52, similarityScore));
+  }
+  let headline;
+  let summary;
+  if (verdict === "same_model") {
     headline = dict.compareHeadlines.same_model(similarityScore, lowBudgetScreening);
     summary = dict.compareSummaries.same_model(
       distPrimary,
@@ -4789,8 +5145,7 @@ async function compareEndpoints(options) {
       compareMode,
       lowBudgetScreening
     );
-  } else if (distPrimary <= driftMax) {
-    verdict = "drifted";
+  } else if (verdict === "drifted") {
     headline = dict.compareHeadlines.drifted(similarityScore, lowBudgetScreening);
     summary = dict.compareSummaries.drifted(
       distPrimary,
@@ -4801,7 +5156,6 @@ async function compareEndpoints(options) {
       lowBudgetScreening
     );
   } else {
-    verdict = "different_model";
     headline = dict.compareHeadlines.different_model(similarityScore, lowBudgetScreening);
     summary = dict.compareSummaries.different_model(
       distPrimary,
@@ -4825,6 +5179,7 @@ async function compareEndpoints(options) {
     verdict,
     ...lowBudgetScreening ? { lowBudgetScreening: true } : {},
     similarityScore,
+    rawSimilarityScore,
     headline,
     summary,
     sharedCells: agg.sharedCells.length,
@@ -5271,11 +5626,13 @@ function buildSelfAuditCaveat(sourceMode, harness) {
     summaryZh: `\u672C\u6B21\u7ED3\u679C\u901A\u8FC7\u5BBF\u4E3B\u673A\u72EC\u7ACB\u5B50\u4EE3\u7406\u91C7\u6837\u5F97\u51FA${harnessSuffixZh}\u3002\u5B50\u4EE3\u7406\u4F1A\u7EE7\u627F\u5BBF\u4E3B\u673A\u5185\u7F6E\u7684\u7CFB\u7EDF\u63D0\u793A\u8BCD\u3001\u5DE5\u5177\u58F0\u660E\u4E0E\u9ED8\u8BA4\u91C7\u6837\u6E29\u5EA6\uFF0C\u56E0\u6B64\u53EF\u80FD\u5F15\u5165\u4E00\u5B9A\u7A0B\u5EA6\u7684\u8272\u5F69\u504F\u79FB\u3002`,
     summaryEn: `These results were collected via fresh isolated subagents inside the host harness${harnessSuffixEn}. Because subagents inherit the host's built-in system prompt, tool declarations, and default sampling temperature, moderate color shift can occur.`,
     guidanceZh: [
+      "\u5B50\u4EE3\u7406\u81EA\u68C0\u7684\u7EFC\u5408\u5339\u914D\u5EA6\u4EC5\u57FA\u4E8E\u8272\u5F69\u5206\u5E03\u878D\u5408\u3001\u7F6E\u6362\u68C0\u9A8C\u3001\u6563\u5EA6\u4E0E ABG \u5F52\u56E0\u95E8\u9650\u8BA1\u7B97\uFF0C\u5DF2\u81EA\u52A8\u6392\u9664\u601D\u8003\u7B7E\u540D\u3001response_id\u3001Token \u4E0E\u63D0\u793A\u8BCD\u6CE8\u5165\u7B49\u6E20\u9053\u9065\u6D4B\u9879\uFF08\u5BBF\u4E3B\u673A\u5B50\u4EE3\u7406\u65E0\u6CD5\u8BFB\u53D6\u5E95\u5C42\u63A5\u53E3\u9065\u6D4B\uFF09\u3002",
       "\u82E5\u9AD8\u5206\u543B\u5408\u6807\u79F0\u6A21\u578B\uFF1A\u5C5E\u4E8E\u6781\u5F3A\u6B63\u9762\u8BC1\u636E\uFF0C\u8BF4\u660E\u5373\u4F7F\u53E0\u52A0\u5BBF\u4E3B\u7CFB\u7EDF\u63D0\u793A\u8BCD\uFF0C\u6307\u7EB9\u4ECD\u7A33\u5B9A\u5339\u914D\u3002",
       "\u82E5\u9AD8\u5206\u5F52\u56E0\u5230\u53E6\u4E00\u5B8C\u5168\u4E0D\u540C\u5BB6\u65CF/\u6863\u4F4D\u7684\u6A21\u578B\uFF08\u901A\u8FC7 ABG \u5F52\u56E0\u95E8\u9650\uFF09\uFF1A\u5C5E\u4E8E\u5F3A\u6362\u82AF\u6216\u964D\u7EA7\u4FE1\u53F7\uFF0C\u5EFA\u8BAE\u7528 API \u76F4\u8FDE `check` / `sig-check` \u590D\u6838\u3002",
       "\u82E5\u4EC5\u5448\u8F7B\u4E2D\u5EA6\u504F\u79BB\u4E14\u5168\u5E93\u672A\u5F52\u56E0\uFF1A\u4E0D\u8981\u8349\u7387\u5B9A\u7F6A\u6362\u82AF\uFF0C\u4F18\u5148\u8003\u8651\u5BBF\u4E3B\u957F\u7CFB\u7EDF\u63D0\u793A\u8BCD\u3001\u9ED8\u8BA4\u6E29\u5EA6\u6216\u5185\u7F6E\u601D\u8003\u6863\u4F4D\u5F15\u8D77\u7684\u504F\u79FB\uFF0C\u53EF\u52A0\u6D4B `stealth` \u6A21\u5F0F\u6216\u7528\u540C\u5BBF\u4E3B `score-compare` \u5BF9\u7167\u4E0D\u540C\u6A21\u578B\u6863\u4F4D\u3002"
     ],
     guidanceEn: [
+      "Subagent self-audit composite match scores are computed purely from color distribution fusion, permutation confidence, excess dispersion, and ABG-Core gating\u2014channel telemetry (signatures, response IDs, tokens, prompt injection) is excluded because host subagents cannot read raw API telemetry.",
       "Strong match to the claimed model is high-confidence positive evidence despite host system prompt overhead.",
       "High-confidence attribution (passing the ABG gate) to a different family/tier is a strong substitution signal; confirm with direct API `check` / `sig-check`.",
       "Moderate unattributed drift should NOT be treated as proven substitution by itself\u2014it often reflects host system prompt, tool definitions, temperature, or reasoning defaults. Cross-check with `stealth` mode or same-harness `score-compare`."
@@ -6123,6 +6480,7 @@ async function analyzeAuditForensics(options) {
   const thresholds = options.thresholds ?? await loadThresholds();
   const locale = options.locale ?? "zh-CN";
   const sourceMode = options.sourceMode ?? "offline_import";
+  const scoringMode = sourceMode === "subagent_self_audit" ? "subagent_self_audit" : "endpoint";
   const caveat = sourceMode === "subagent_self_audit" ? buildSelfAuditCaveat("subagent_self_audit", options.harness) : null;
   const findings = [];
   const endpointSummaries = [];
@@ -6139,7 +6497,9 @@ async function analyzeAuditForensics(options) {
       locale,
       library,
       thresholds,
-      permutations: 200
+      permutations: 200,
+      scoringMode,
+      signatureCheck: scoringMode === "endpoint" ? options.sigChecks?.[ep.label] ?? null : null
     });
     const pureColor = rankPureColorAgainstLibrary(ep, library, refModel);
     const leakedFindings = scanLeakedTagsAndRawAnomalies(ep);
@@ -6322,6 +6682,22 @@ function explainSigCheckPlain(res, locale = "zh-CN") {
   }
   return isZh ? `**\u7B7E\u540D\u9A8C\u8BC1\u672A\u5B8C\u6210\uFF08${res.status}\uFF09**\uFF1A${res.tamperDetail}` : `**Signature check inconclusive (${res.status})**: ${res.tamperDetail}`;
 }
+function explainScoreBreakdownPlain(breakdown, locale = "zh-CN") {
+  if (!breakdown) return null;
+  const isZh = locale === "zh-CN";
+  const parts = [
+    isZh ? `\u8272\u5F69\u57FA\u5E95 ${breakdown.baseColorScore}` : `Color base ${breakdown.baseColorScore}`
+  ];
+  for (const adj of breakdown.adjustments) {
+    if (adj.delta !== 0) {
+      parts.push(`${adj.label} ${adj.delta > 0 ? `+${adj.delta}` : adj.delta}`);
+    } else if (adj.cap != null) {
+      parts.push(`${adj.label}\uFF08\u2264${adj.cap}\uFF09`);
+    }
+  }
+  const suffix = breakdown.channelSignalsExcluded ? isZh ? "\uFF08\u5B50\u4EE3\u7406\u81EA\u68C0\u5DF2\u6392\u9664\u7B7E\u540D/Token \u7B49\u6E20\u9053\u9879\uFF09" : " (subagent self-audit: channel/signature telemetry excluded)" : "";
+  return isZh ? `${parts.join("\uFF0C")} \u2192 **\u7EFC\u5408\u5339\u914D\u5EA6 ${breakdown.finalScore}/100**${suffix}` : `${parts.join(", ")} -> **Composite Match ${breakdown.finalScore}/100**${suffix}`;
+}
 function explainProtocolFallbackPlain(protocolUsed, fallbackFrom, locale = "zh-CN") {
   if (!fallbackFrom) return null;
   return locale === "zh-CN" ? `\u81EA\u52A8\u534F\u8BAE\u7B56\u7565\u5DF2\u5148\u7528\u9996\u9898\u8BD5\u63A2 ${fallbackFrom} \u539F\u751F\u63A5\u53E3\uFF0C\u56E0\u8BE5\u7AD9\u672A\u901A\u5DF2\u81EA\u52A8\u65E0\u611F\u5207\u56DE ${protocolUsed} \u5B8C\u6210\u5168\u91CF\u91C7\u6837\u3002` : `Auto protocol probed ${fallbackFrom} first and seamlessly fell back to ${protocolUsed} after the initial probe failed.`;
@@ -6383,7 +6759,7 @@ function renderForensicsMarkdownReport(options) {
   lines.push(isZh ? "## \u4E8C\u3001\u9010\u6A21\u578B\u68C0\u6D4B\u4E0E\u767D\u8BDD\u89E3\u8BFB" : "## 2. Per-Model Summary");
   lines.push("");
   lines.push(
-    isZh ? "| \u6807\u79F0\u6A21\u578B | \u6709\u6548/\u8BA1\u5212\u6837\u672C | \u5F97\u5206 | \u7EAF\u8272\u8DDD(\u6807\u79F0) | \u8D85\u6563\u5EA6 \u0394 | \u5EF6\u8FDF\u4E2D\u4F4D | \u901A\u4FD7\u7ED3\u8BBA |" : "| Claimed Model | Valid/Planned | Score | Pure Color Dist | Excess \u0394 | Med Latency | Plain Verdict |"
+    isZh ? "| \u6807\u79F0\u6A21\u578B | \u6709\u6548/\u8BA1\u5212\u6837\u672C | \u7EFC\u5408\u5339\u914D\u5EA6 | \u7EAF\u8272\u8DDD(\u6807\u79F0) | \u8D85\u6563\u5EA6 \u0394 | \u5EF6\u8FDF\u4E2D\u4F4D | \u901A\u4FD7\u7ED3\u8BBA |" : "| Claimed Model | Valid/Planned | Composite Score | Pure Color Dist | Excess \u0394 | Med Latency | Plain Verdict |"
   );
   lines.push("| :--- | :---: | :---: | :---: | :---: | :---: | :--- |");
   for (const ep of f.endpoints) {
@@ -6404,6 +6780,10 @@ function renderForensicsMarkdownReport(options) {
     lines.push("");
     lines.push(`- ${explainVerdictPlain(ep.verdict, locale)}`);
     if (!ep.verdict.insufficientData) {
+      const scorePlain = explainScoreBreakdownPlain(ep.verdict.scoreBreakdown, locale);
+      if (scorePlain) {
+        lines.push(`- **${isZh ? "\u7EFC\u5408\u5339\u914D\u5EA6\u62C6\u89E3" : "Score Breakdown"}**\uFF1A${scorePlain}`);
+      }
       const uVal = ep.verdict.claimedModelResolved?.metrics.u_reg_clipped ?? null;
       const tau = ep.verdict.thresholdUsed?.tauMid ?? 0.059;
       lines.push(`- **${isZh ? "\u8DDD\u79BB\u767D\u8BDD\u89E3\u8BFB" : "Distance"}**\uFF1A${explainDistanceMetricPlain(uVal, tau, locale)}`);
@@ -6590,8 +6970,8 @@ async function generateSubagentAuditPlan(options = {}) {
     userPrompt: j.userPrompt,
     subagentPrompt: buildBlindSubagentPrompt(j.systemPrompt, j.userPrompt, spec.suite, j.lang)
   }));
-  const modeDescZh = spec.suite === "implicit_css" ? "\u9690\u5F0F\u524D\u7AEF CSS \u914D\u8272\u6A21\u5F0F\uFF08\u6297\u7F16\u7801\u52A9\u624B\u7CFB\u7EDF\u63D0\u793A\u8BCD\u5E72\u6270\uFF0C\u8986\u76D6 194/205 \u4E3B\u6D41\u6A21\u578B\uFF09" : "\u6807\u51C6\u8272\u5F69\u6307\u7EB9\u6A21\u5F0F\uFF08\u8986\u76D6\u5168\u5E93 205 \u4E2A\u6A21\u578B\uFF09";
-  const modeDescEn = spec.suite === "implicit_css" ? "Stealth implicit CSS mode (resilient to coding-agent system prompt bias, covers 194/205 models)" : "Standard color fingerprint mode (covers all 205 models in library)";
+  const modeDescZh = spec.suite === "implicit_css" ? "\u9690\u5F0F\u524D\u7AEF CSS \u914D\u8272\u6A21\u5F0F\uFF08\u6297\u7F16\u7801\u52A9\u624B\u7CFB\u7EDF\u63D0\u793A\u8BCD\u5E72\u6270\uFF0C\u8986\u76D6 210/221 \u4E3B\u6D41\u6A21\u578B\uFF09" : "\u6807\u51C6\u8272\u5F69\u6307\u7EB9\u6A21\u5F0F\uFF08\u8986\u76D6\u5168\u5E93 221 \u4E2A\u6A21\u578B\uFF09";
+  const modeDescEn = spec.suite === "implicit_css" ? "Stealth implicit CSS mode (resilient to coding-agent system prompt bias, covers 210/221 models)" : "Standard color fingerprint mode (covers all 221 models in library)";
   return {
     schemaVersion: "1.0.0",
     createdAt: (/* @__PURE__ */ new Date()).toISOString(),
@@ -7137,6 +7517,15 @@ async function runCli(argv) {
         quiet,
         signal: controller.signal
       });
+      let sigCheck;
+      if (getBoolFlag(args, "with-sig") && (res.protocolUsed === "anthropic-messages" || isClaudeFamilyModel(model))) {
+        logProgress(quiet, `Running Claude 1-bit signature verification on ${model}...`);
+        sigCheck = await verifyEndpointThinkingSignature(
+          { baseUrl, apiKey, model, protocol: "anthropic-messages", extraHeaders },
+          { transport: "direct", timeoutMs, signal: controller.signal }
+        );
+        res.report = applySignatureCheckToReport(res.report, sigCheck);
+      }
       const forensics = await analyzeAuditForensics({
         endpoints: [
           {
@@ -7151,16 +7540,9 @@ async function runCli(argv) {
         library: res.library,
         thresholds: res.thresholds,
         locale,
-        sourceMode: "live_probe"
+        sourceMode: "live_probe",
+        ...sigCheck ? { sigChecks: { [model]: sigCheck } } : {}
       });
-      let sigCheck;
-      if (getBoolFlag(args, "with-sig") && (res.protocolUsed === "anthropic-messages" || isClaudeFamilyModel(model))) {
-        logProgress(quiet, `Running Claude 1-bit signature verification on ${model}...`);
-        sigCheck = await verifyEndpointThinkingSignature(
-          { baseUrl, apiKey, model, protocol: "anthropic-messages", extraHeaders },
-          { transport: "direct", timeoutMs, signal: controller.signal }
-        );
-      }
       let reportMdAbs;
       if (reportMdPath) {
         const md = renderForensicsMarkdownReport({
@@ -7183,6 +7565,7 @@ async function runCli(argv) {
         protocolUsed: res.protocolUsed,
         ...res.protocolFallbackFrom ? { protocolFallbackFrom: res.protocolFallbackFrom } : {},
         plainSummary: explainVerdictPlain(res.report, locale),
+        scoreBreakdownPlain: explainScoreBreakdownPlain(res.report.scoreBreakdown, locale),
         plannedCalls: res.plannedCalls,
         failedCalls: res.failedCalls,
         firstError: res.firstError,
@@ -7308,6 +7691,7 @@ async function runCli(argv) {
             { baseUrl, apiKey, model: m, protocol: "anthropic-messages", extraHeaders },
             { transport: "direct", timeoutMs, signal: controller.signal }
           );
+          res.report = applySignatureCheckToReport(res.report, sigChecks[m]);
         }
         endpointsArchive.push({
           requestModelId: m,
@@ -7326,7 +7710,8 @@ async function runCli(argv) {
         endpoints: endpointSets,
         library,
         locale,
-        sourceMode: "live_probe"
+        sourceMode: "live_probe",
+        ...Object.keys(sigChecks).length > 0 ? { sigChecks } : {}
       });
       const crossSigChecks = [];
       if (withSig) {
@@ -7669,6 +8054,7 @@ async function runCli(argv) {
         failedCalls,
         missingTrialKeysCount: ingested.missingTrialKeys.length,
         plainSummary: epSummary ? explainVerdictPlain(epSummary.verdict, locale) : "",
+        scoreBreakdownPlain: epSummary ? explainScoreBreakdownPlain(epSummary.verdict.scoreBreakdown, locale) : null,
         caveat: ingested.caveat,
         report: epSummary?.verdict ?? null,
         forensics: {

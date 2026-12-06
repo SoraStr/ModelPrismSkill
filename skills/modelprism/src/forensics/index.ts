@@ -11,6 +11,8 @@ import {
   type ReferenceCell,
   type ReferenceLibraryData,
   type ReferenceModel,
+  type ScoringMode,
+  type ThinkingSignatureCheckResult,
   type ThresholdsData,
 } from "../core/index.js";
 import { buildSelfAuditCaveat, type ScoreSourceMode } from "../selfaudit/responseIngestor.js";
@@ -140,11 +142,14 @@ export async function analyzeAuditForensics(options: {
   locale?: Locale;
   sourceMode?: ScoreSourceMode | "live_probe" | "offline_import";
   harness?: string | null;
+  sigChecks?: Record<string, ThinkingSignatureCheckResult>;
 }): Promise<FullForensicsReport> {
   const library = options.library ?? (await loadReferenceLibrary());
   const thresholds = options.thresholds ?? (await loadThresholds());
   const locale: Locale = options.locale ?? "zh-CN";
   const sourceMode = options.sourceMode ?? "offline_import";
+  const scoringMode: ScoringMode =
+    sourceMode === "subagent_self_audit" ? "subagent_self_audit" : "endpoint";
   const caveat =
     sourceMode === "subagent_self_audit"
       ? buildSelfAuditCaveat("subagent_self_audit", options.harness)
@@ -168,6 +173,9 @@ export async function analyzeAuditForensics(options: {
       library,
       thresholds,
       permutations: 200,
+      scoringMode,
+      signatureCheck:
+        scoringMode === "endpoint" ? options.sigChecks?.[ep.label] ?? null : null,
     });
 
     const pureColor = rankPureColorAgainstLibrary(ep, library, refModel);

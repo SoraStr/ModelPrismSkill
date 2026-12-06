@@ -103,11 +103,13 @@ export function buildSelfAuditCaveat(
     summaryZh: `本次结果通过宿主机独立子代理采样得出${harnessSuffixZh}。子代理会继承宿主机内置的系统提示词、工具声明与默认采样温度，因此可能引入一定程度的色彩偏移。`,
     summaryEn: `These results were collected via fresh isolated subagents inside the host harness${harnessSuffixEn}. Because subagents inherit the host's built-in system prompt, tool declarations, and default sampling temperature, moderate color shift can occur.`,
     guidanceZh: [
+      "子代理自检的综合匹配度仅基于色彩分布融合、置换检验、散度与 ABG 归因门限计算，已自动排除思考签名、response_id、Token 与提示词注入等渠道遥测项（宿主机子代理无法读取底层接口遥测）。",
       "若高分吻合标称模型：属于极强正面证据，说明即使叠加宿主系统提示词，指纹仍稳定匹配。",
       "若高分归因到另一完全不同家族/档位的模型（通过 ABG 归因门限）：属于强换芯或降级信号，建议用 API 直连 `check` / `sig-check` 复核。",
       "若仅呈轻中度偏离且全库未归因：不要草率定罪换芯，优先考虑宿主长系统提示词、默认温度或内置思考档位引起的偏移，可加测 `stealth` 模式或用同宿主 `score-compare` 对照不同模型档位。",
     ],
     guidanceEn: [
+      "Subagent self-audit composite match scores are computed purely from color distribution fusion, permutation confidence, excess dispersion, and ABG-Core gating—channel telemetry (signatures, response IDs, tokens, prompt injection) is excluded because host subagents cannot read raw API telemetry.",
       "Strong match to the claimed model is high-confidence positive evidence despite host system prompt overhead.",
       "High-confidence attribution (passing the ABG gate) to a different family/tier is a strong substitution signal; confirm with direct API `check` / `sig-check`.",
       "Moderate unattributed drift should NOT be treated as proven substitution by itself—it often reflects host system prompt, tool definitions, temperature, or reasoning defaults. Cross-check with `stealth` mode or same-harness `score-compare`.",

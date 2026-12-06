@@ -1,5 +1,6 @@
 import type {
   CompareReport,
+  CompositeScoreBreakdown,
   Locale,
   NormalizedProtocol,
   ThinkingSignatureCheckResult,
@@ -206,6 +207,32 @@ export function explainSigCheckPlain(
   return isZh
     ? `**签名验证未完成（${res.status}）**：${res.tamperDetail}`
     : `**Signature check inconclusive (${res.status})**: ${res.tamperDetail}`;
+}
+
+export function explainScoreBreakdownPlain(
+  breakdown: CompositeScoreBreakdown | null | undefined,
+  locale: Locale = "zh-CN"
+): string | null {
+  if (!breakdown) return null;
+  const isZh = locale === "zh-CN";
+  const parts: string[] = [
+    isZh ? `色彩基底 ${breakdown.baseColorScore}` : `Color base ${breakdown.baseColorScore}`,
+  ];
+  for (const adj of breakdown.adjustments) {
+    if (adj.delta !== 0) {
+      parts.push(`${adj.label} ${adj.delta > 0 ? `+${adj.delta}` : adj.delta}`);
+    } else if (adj.cap != null) {
+      parts.push(`${adj.label}（≤${adj.cap}）`);
+    }
+  }
+  const suffix = breakdown.channelSignalsExcluded
+    ? isZh
+      ? "（子代理自检已排除签名/Token 等渠道项）"
+      : " (subagent self-audit: channel/signature telemetry excluded)"
+    : "";
+  return isZh
+    ? `${parts.join("，")} → **综合匹配度 ${breakdown.finalScore}/100**${suffix}`
+    : `${parts.join(", ")} -> **Composite Match ${breakdown.finalScore}/100**${suffix}`;
 }
 
 export function explainProtocolFallbackPlain(

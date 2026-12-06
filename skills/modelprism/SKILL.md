@@ -13,7 +13,7 @@ description: >
 
 # ModelPrism Skill 版（独立全链路 LLM 真伪检测与深度取证）
 
-本 Skill 完全自包含于当前目录，**零外部 npm 依赖、无需主仓库、无需 `npm install`**，在任意 Node.js ≥ 18 环境直接运行 `node <SKILL_DIR>/scripts/modelprism.mjs <command>` 即可执行全链路检测与离线取证（内置 205 个商用/开源模型双档指纹库 `data/reference-library.json.gz`）。
+本 Skill 完全自包含于当前目录，**零外部 npm 依赖、无需主仓库、无需 `npm install`**，在任意 Node.js ≥ 18 环境直接运行 `node <SKILL_DIR>/scripts/modelprism.mjs <command>` 即可执行全链路检测与离线取证（内置 221 个商用/开源模型双档指纹库 `data/reference-library.json.gz`）。
 
 > 约定：下文中的 `$MP` 表示 `node <本 Skill 目录>/scripts/modelprism.mjs`。执行前请用本 `SKILL.md` 所在的绝对目录替换 `<本 Skill 目录>`。
 
@@ -31,7 +31,8 @@ description: >
    - **`hybrid`（多尺度混合距离）**：融合粗体素、精确色号、连续能量与语法格式，是 **Study S2 跨供应商/异构推理栈对比**（如同权重在不同云厂商 bf16/fp8/int4 主机间核验）的首选指标。
 4. **ABG 归因门限与防假归因**：偏离标称模型 ≠ 一定知道替身是谁。只有最近邻综合分越过严格门限（如 84 分）且拉开第二名差距，才能确认替身；**特别警惕高超散度（`excessDispersion > +0.08`）会人为拉低无偏 U 距离，切忌据此硬归因**。
 5. **两阶段独立复核（控制误报）**：30 题初筛越界后，另取**完全独立的 60 题新样本**复核（`--stage2-mode independent`），可将同标签真品误报率从 14/100 压至 1/100；切忌把初筛异常直接当作最终停用依据。
-6. **方法的真实盲区（必须坦诚告知用户）**：
+6. **综合匹配度（Composite Match Score）**：报告中的 `matchScore` 已升级为面向普通用户的综合匹配度（并附带 `scoreBreakdown` 与原始 `rawColorMatchScore`）：底层融合 `u_reg_clipped`（70%）与 `hybrid`（30%）按标度无关曲线映射（$\tau \mapsto 75$、$1.35\tau \mapsto 59$），结合置换检验与 1-bit 验签正向佐证；对截胡 `pong` / 混流 / 超散度 / 盲测未过 ABG 门限设硬红线封顶；对非原生签名、系统提示词注入、非标 ID 等「非纯官转」特征采用**合计最多 `-15` 分的渠道扣分池**（避免把逆向真底座误杀成掉包）。**注：`subagent_self_audit` 子代理自检模式不计任何渠道遥测加扣分**（`channelSignalsExcluded: true`），仅基于色彩分布、置换检验、超散度与 ABG 门限评分。
+7. **方法的真实盲区（必须坦诚告知用户）**：
    - 黑盒颜色指纹无法 100% 区分**同一权重的不同思考预算档位**、**轻度量化（如 bf16 vs fp8/int4）**，也容易受到**网关/宿主机注入的长系统提示词**拉偏；
    - 遇到疑似 Claude 渠道，务必结合 **Anthropic `/v1/messages` 的 1-bit 思考签名密码学校验** 一锤定音。
 
@@ -68,7 +69,7 @@ description: >
    - 检查当前宿主是否具备**独立空白上下文的 Subagent 调用工具**（如 `invoke_subagent` / `Agent` / `Task` / `spawn_agent`）。
    - 若当前宿主**没有**独立 Subagent 工具：**严禁**自己在当前对话里假装独立连答 30 次颜色题！直接用大白话告诉用户“当前会话上下文互相污染且我知道自己在被测，硬答结果没有统计学意义”，引导改用 API Key 跑 `check` 或换支持子代理的宿主。
 2. **生成双盲调度单**
-   - 编码助手宿主（Claude Code / Cursor / Codex / Antigravity）**默认首选 `stealth`（32 题隐式前端 CSS）**——内置库 194/205 模型均已覆盖，且前端 CSS 题天然契合编码助手系统提示词，能大幅减少“你最喜欢什么颜色”被宿主身份提示词（如 `You are Claude`）带偏的干扰；
+   - 编码助手宿主（Claude Code / Cursor / Codex / Antigravity）**默认首选 `stealth`（32 题隐式前端 CSS）**——内置库 210/221 模型均已覆盖，且前端 CSS 题天然契合编码助手系统提示词，能大幅减少“你最喜欢什么颜色”被宿主身份提示词（如 `You are Claude`）带偏的干扰；
    - 若标称模型不在隐式库或用户想全库通测，改用 `quick`（30 题）：
      ```bash
      $MP plan --preset stealth --claimed <标称模型ID> --out self-plan.json
@@ -92,7 +93,8 @@ description: >
      $MP score-compare --input-a tier-a.json --input-b tier-b.json --plan-a self-plan.json \
        --label-a "默认档" --label-b "轻量档" --mode same_gateway --report-md self-compare.md
      ```
-6. **诚实汇报宿主偏移边界**
+6. **诚实汇报宿主偏移边界与无渠道评分口径**
+   - `score --source-mode subagent_self_audit` 会自动启用**无渠道版综合匹配度**（`scoreBreakdown.channelSignalsExcluded = true`）：仅使用色彩融合基底分、置换检验置信度、色彩超散度与 ABG 归因门限，**绝不叠加思考签名、Token、response_id 或提示词注入等渠道项**（宿主机子代理无法读取底层接口遥测）。
    - 必须结合 `caveat` 向用户说明：若高分吻合真品或高置信命中另一完全不同家族/档位模型，信号极强；若仅轻中度偏离且全库未归因，**不可草率定罪换芯**，优先提示宿主系统提示词/默认温度/内置思考的影响，并建议补测 `stealth` 或 `score-compare`。
 
 ---
