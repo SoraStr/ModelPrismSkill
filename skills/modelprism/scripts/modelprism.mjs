@@ -447,9 +447,16 @@ var ABG_CORE_MODE_CUTOFFS = {
   deep: 84
 };
 var ABG_CORE_SMALL_N_MAX_REF_REPS = 3;
+var ABG_CORE_SMALL_N_MAX_QUERY_REPS = 2;
 var ABG_CORE_SMALL_N_MIN_SCORE = 72;
 var ABG_CORE_SMALL_N_MIN_SCORE_U = 80;
+var ABG_CORE_SMALL_N_MIN_SCORE_U_WITH_GAP = 76;
+var ABG_CORE_SMALL_N_MIN_GAP_U = 6;
 var ABG_CORE_SMALL_N_MIN_GAP12 = 4;
+var ABG_CORE_STEALTH_U_RESCUE_MIN_SCORE = 58;
+var ABG_CORE_STEALTH_U_RESCUE_MIN_SCORE_U = 86;
+var ABG_CORE_STEALTH_U_RESCUE_MIN_GAP12 = 9;
+var ABG_CORE_STEALTH_U_RESCUE_MIN_GAP_U = 12;
 var ABG_CORE_MAX_EXCESS_DISPERSION = 0.08;
 var LOW_NEIGHBOR_COPY_ZH = "\u6307\u7EB9\u5E93\u65E0\u76F8\u8FD1\u6A21\u578B/\u8BE5\u7F51\u5173\u91C7\u7528\u6DF7\u5408\u8DEF\u7531";
 var LOW_NEIGHBOR_COPY_EN = "No close model in library / gateway uses mixed routing";
@@ -4405,7 +4412,15 @@ function classifyAttributionMode(queryCells) {
 function evaluateAttributionGate(params) {
   const mode = classifyAttributionMode(params.queryCells);
   const modeCutoff = ABG_CORE_MODE_CUTOFFS[mode];
-  const { topCandidate, secondCandidate, queryCells, top1RefCells, thresholds, protocol } = params;
+  const {
+    topCandidate,
+    secondCandidate,
+    candidates,
+    queryCells,
+    top1RefCells,
+    thresholds,
+    protocol
+  } = params;
   if (!topCandidate) {
     return {
       policy: "abg-core",
@@ -4427,13 +4442,20 @@ function evaluateAttributionGate(params) {
     }
   }
   const refMedianN = median(sharedNs);
+  const queryMedianN = median(Object.values(queryCells).map((c) => c.n_valid));
+  const rivalCandidate = candidates?.slice(1).find((c) => !isGptProVariantPair(topCandidate, c)) ?? secondCandidate;
   const protCutoffs = thresholds.cutoffs[protocol];
   const tauU = protCutoffs?.u_reg_clipped?.tau_mid;
   const top1ScoreU = topCandidate.metrics.u_reg_clipped !== null && tauU !== void 0 && tauU > 0 ? distanceToMatchScore(topCandidate.metrics.u_reg_clipped, tauU) : null;
-  const gap12 = secondCandidate ? topCandidate.matchScore - secondCandidate.matchScore : topCandidate.matchScore;
+  const rivalScoreU = rivalCandidate && rivalCandidate.metrics.u_reg_clipped !== null && tauU !== void 0 && tauU > 0 ? distanceToMatchScore(rivalCandidate.metrics.u_reg_clipped, tauU) : null;
+  const gapU = top1ScoreU !== null && rivalScoreU !== null ? top1ScoreU - rivalScoreU : null;
+  const gap12 = rivalCandidate ? topCandidate.matchScore - rivalCandidate.matchScore : topCandidate.matchScore;
   const excessDispersion = top1RefCells ? computeExcessDispersion(top1RefCells, queryCells) : null;
   const passModeCutoff = topCandidate.matchScore >= modeCutoff;
-  const passSmallNRescue = refMedianN !== null && refMedianN <= ABG_CORE_SMALL_N_MAX_REF_REPS && topCandidate.matchScore >= ABG_CORE_SMALL_N_MIN_SCORE && top1ScoreU !== null && top1ScoreU >= ABG_CORE_SMALL_N_MIN_SCORE_U && gap12 >= ABG_CORE_SMALL_N_MIN_GAP12;
+  const hasSmallSampleSide = refMedianN !== null && refMedianN <= ABG_CORE_SMALL_N_MAX_REF_REPS || queryMedianN !== null && queryMedianN <= ABG_CORE_SMALL_N_MAX_QUERY_REPS;
+  const passSmallNCore = hasSmallSampleSide && topCandidate.matchScore >= ABG_CORE_SMALL_N_MIN_SCORE && top1ScoreU !== null && gap12 >= ABG_CORE_SMALL_N_MIN_GAP12 && (top1ScoreU >= ABG_CORE_SMALL_N_MIN_SCORE_U || top1ScoreU >= ABG_CORE_SMALL_N_MIN_SCORE_U_WITH_GAP && gapU !== null && gapU >= ABG_CORE_SMALL_N_MIN_GAP_U);
+  const passStealthSparseURescue = mode === "stealth" && queryMedianN !== null && queryMedianN <= ABG_CORE_SMALL_N_MAX_QUERY_REPS && topCandidate.matchScore >= ABG_CORE_STEALTH_U_RESCUE_MIN_SCORE && top1ScoreU !== null && top1ScoreU >= ABG_CORE_STEALTH_U_RESCUE_MIN_SCORE_U && gap12 >= ABG_CORE_STEALTH_U_RESCUE_MIN_GAP12 && gapU !== null && gapU >= ABG_CORE_STEALTH_U_RESCUE_MIN_GAP_U;
+  const passSmallNRescue = passSmallNCore || passStealthSparseURescue;
   const dispersionRejected = excessDispersion !== null && excessDispersion > ABG_CORE_MAX_EXCESS_DISPERSION;
   const candidateCleared = passModeCutoff || passSmallNRescue;
   const passed = candidateCleared && !dispersionRejected;
@@ -4814,6 +4836,7 @@ async function verifyEndpoint(options) {
   const attributionGate = evaluateAttributionGate({
     topCandidate,
     secondCandidate,
+    candidates,
     queryCells,
     top1RefCells,
     thresholds,
@@ -7160,6 +7183,14 @@ function explainVerdictPlain(report, locale = "zh-CN") {
       return isZh ? `**\u9AD8\u5EA6\u7591\u4F3C\u88AB\u66FF\u6362**\uFF1A\u660E\u663E\u4E0D\u7B26\u5408\u6807\u79F0\u6A21\u578B\uFF08\u5F97\u5206 ${report.matchScore}/100\uFF09\uFF0C\u53CD\u800C\u9AD8\u7F6E\u4FE1\u8D34\u8FD1 \`${top.modelId}\`\uFF08${top.matchScore}/100\uFF09\u3002` : `**Likely substituted**: Clearly diverges from claimed model (${report.matchScore}/100) and strongly matches \`${top.modelId}\` (${top.matchScore}/100).`;
     }
     return isZh ? `**\u4E0E\u6807\u79F0\u6A21\u578B\u660E\u663E\u4E0D\u7B26\uFF08\u5E93\u5185\u6682\u672A\u5F52\u56E0\uFF09**\uFF1A\u989C\u8272\u5206\u5E03\u8FDC\u8D85\u771F\u54C1\u5BB9\u5FCD\u4E0A\u9650\uFF08\u5F97\u5206 ${report.matchScore}/100\uFF09\uFF0C\u4F46\u672A\u9AD8\u7F6E\u4FE1\u547D\u4E2D\u5E93\u5185\u5176\u4ED6\u5DF2\u77E5\u578B\u53F7\uFF1B\u53EF\u80FD\u662F\u672A\u6536\u5F55\u6A21\u578B\u3001\u591A\u8DEF\u6DF7\u6D41\u3001\u5F3A\u7CFB\u7EDF\u63D0\u793A\u8BCD\u6539\u5199\u6216\u9006\u5411\u4EE3\u7406\u901A\u9053\u3002` : `**Mismatch (unattributed in library)**: Strongly diverges from claimed model (${report.matchScore}/100) without a confident library match; could be an unlisted checkpoint, mixed routing, system prompt rewrite, or reverse proxy.`;
+  }
+  if (report.attributionGate?.passed && report.topCandidates[0]) {
+    const top = report.topCandidates[0];
+    const hasClaimed = Boolean(report.claimedModelInput?.trim());
+    if (!hasClaimed) {
+      return isZh ? `**\u5168\u5E93\u76F2\u6D4B\u547D\u4E2D\uFF08\u5DF2\u901A\u8FC7\u9AD8\u7F6E\u4FE1\u5F52\u56E0\u95E8\u9650\uFF09**\uFF1A\u672A\u6307\u5B9A\u6807\u79F0\u6A21\u578B\uFF0C\u989C\u8272\u6307\u7EB9\u6700\u8D34\u8FD1 \`${top.modelId}\`\uFF08\u7EFC\u5408\u5F97\u5206 ${report.matchScore}/100\uFF09\u3002` : `**Blind attribution passed**: No claimed model specified; color fingerprint closely matches \`${top.modelId}\` (score ${report.matchScore}/100).`;
+    }
+    return isZh ? `**\u672A\u6536\u5F55\u6807\u79F0\u6A21\u578B\uFF08\u5DF2\u9AD8\u7F6E\u4FE1\u5F52\u56E0\uFF09**\uFF1A\u5E93\u5185\u6682\u65E0 \`${report.claimedModelInput}\` \u57FA\u7EBF\uFF0C\u989C\u8272\u6307\u7EB9\u9AD8\u7F6E\u4FE1\u8D34\u8FD1 \`${top.modelId}\`\uFF08\u7EFC\u5408\u5F97\u5206 ${report.matchScore}/100\uFF09\u3002` : `**Unlisted claimed model (attributed)**: No baseline on file for \`${report.claimedModelInput}\`; color fingerprint closely matches \`${top.modelId}\` (score ${report.matchScore}/100).`;
   }
   return isZh ? `**\u5F85\u8FDB\u4E00\u6B65\u6838\u5B9E**\uFF1A\u5F53\u524D\u7F3A\u5C11\u6807\u79F0\u6A21\u578B\u7684\u53C2\u8003\u57FA\u7EBF\uFF0C\u5DF2\u5217\u51FA\u5E93\u5185\u6700\u76F8\u8FD1\u7684\u5019\u9009\u6A21\u578B\u4F9B\u53C2\u8003\u3002` : `**Unbound / needs reference**: Claimed model is not in the reference library; closest candidates are listed for reference.`;
 }
