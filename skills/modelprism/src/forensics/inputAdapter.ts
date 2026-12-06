@@ -1,9 +1,89 @@
-import { parseColorResponse, type ProbeSample, type VerificationReport } from "../core/index.js";
+import {
+  parseColorResponse,
+  type ProbeFormat,
+  type ProbeSample,
+  type VerificationReport,
+} from "../core/index.js";
 import type { EndpointSampleSet } from "./types.js";
 
-function normalizeSamples(rawList: unknown[]): ProbeSample[] {
+function inferFormatFromTaskId(taskId: string): ProbeFormat {
+  if (taskId.startsWith("rgb_")) return "rgb_triplet";
+  if (taskId.startsWith("word_")) return "single_word";
+  return "hex";
+}
+
+function hexToRgbString(hex: string): string | null {
+  const m = /^#?([0-9a-fA-F]{6})$/.exec(hex.trim());
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return `${(n >> 16) & 255},${(n >> 8) & 255},${n & 255}`;
+}
+
+function normalizeSamples(rawList: unknown[], defaultClaimedModel?: string): ProbeSample[] {
   const out: ProbeSample[] = [];
+  const tupleRepCounters = new Map<string, number>();
+
   for (const item of rawList) {
+    // Support legacy compact tuple exports: [task_id, hex_or_raw, latency_ms] or [task_id, lang, hex_or_raw, latency_ms]
+    if (Array.isArray(item) && item.length >= 2 && typeof item[0] === "string") {
+      const taskId = item[0].trim();
+      if (!taskId) continue;
+      let lang = "en";
+      let rawVal = "";
+      let latencyMs = 0;
+      if (item.length >= 4 && typeof item[1] === "string" && typeof item[2] === "string") {
+        lang = item[1].trim() || "en";
+        rawVal = item[2].trim();
+        latencyMs = typeof item[3] === "number" && Number.isFinite(item[3]) ? item[3] : 0;
+      } else if (typeof item[1] === "string") {
+        rawVal = item[1].trim();
+        latencyMs = typeof item[2] === "number" && Number.isFinite(item[2]) ? item[2] : 0;
+      } else {
+        continue;
+      }
+      const format = inferFormatFromTaskId(taskId);
+      const normalizedRaw =
+        format === "rgb_triplet" && /^#?[0-9a-fA-F]{6}$/.test(rawVal)
+          ? hexToRgbString(rawVal) ?? rawVal
+          : rawVal;
+      const cellKey = `${taskId}|${lang}`;
+      const rep = (tupleRepCounters.get(cellKey) ?? 0) + 1;
+      tupleRepCounters.set(cellKey, rep);
+      const claimed = defaultClaimedModel || "unknown";
+      const parsed = parseColorResponse(normalizedRaw, format, "");
+      out.push({
+        trial_key: `${claimed}|${taskId}|${lang}|T1|r${rep}`,
+        timestamp_utc: new Date().toISOString(),
+        target_id: `compact:${claimed}`,
+        protocol: "unknown",
+        claimed_model: claimed,
+        reported_model: null,
+        provider: "unknown",
+        task_id: taskId,
+        condition: taskId.startsWith("imp_") ? "implicit_ui" : "semantic_anchor",
+        format,
+        lang,
+        temperature: 1.0,
+        temperature_sent: null,
+        rep,
+        parity: rep % 2 === 1 ? "odd" : "even",
+        latency_ms: latencyMs,
+        response_id: null,
+        finish_reason: null,
+        usage: {
+          input_tokens: null,
+          output_tokens: null,
+          reasoning_tokens: null,
+          cached_tokens: null,
+          neurons: null,
+        },
+        raw_text: normalizedRaw,
+        explicit_reasoning: "",
+        parsed,
+      });
+      continue;
+    }
+
     if (!item || typeof item !== "object") continue;
     const s = item as Partial<ProbeSample>;
     if (!s.task_id || !s.lang || !s.format) continue;
@@ -13,13 +93,14 @@ function normalizeSamples(rawList: unknown[]): ProbeSample[] {
       s.parsed && typeof s.parsed === "object" && typeof s.parsed.status === "string"
         ? s.parsed
         : parseColorResponse(rawText, s.format, explicitReasoning);
+    const claimed = s.claimed_model ?? defaultClaimedModel ?? "unknown";
     out.push({
-      trial_key: s.trial_key ?? `${s.claimed_model ?? "model"}|${s.task_id}|${s.lang}|T${s.temperature ?? 1}|r${s.rep ?? 1}`,
+      trial_key: s.trial_key ?? `${claimed}|${s.task_id}|${s.lang}|T${s.temperature ?? 1}|r${s.rep ?? 1}`,
       timestamp_utc: s.timestamp_utc ?? new Date().toISOString(),
-      target_id: s.target_id ?? `${s.protocol ?? "unknown"}:${s.claimed_model ?? "unknown"}`,
+      target_id: s.target_id ?? `${s.protocol ?? "unknown"}:${claimed}`,
       protocol: s.protocol ?? "unknown",
-      claimed_model: s.claimed_model ?? "unknown",
-      reported_model: s.reported_model ?? s.claimed_model ?? "unknown",
+      claimed_model: claimed,
+      reported_model: s.reported_model ?? claimed,
       provider: s.provider ?? "unknown",
       task_id: s.task_id,
       condition: s.condition ?? (s.task_id.startsWith("imp_") ? "implicit_ui" : "semantic_anchor"),
@@ -46,6 +127,43 @@ function normalizeSamples(rawList: unknown[]): ProbeSample[] {
     });
   }
   return out;
+}
+
+/**
+ * Detects legacy pre-v1.4 Easy Mode summary-only site-audit JSONs that contain
+ * `outcomes[].standardReport` without raw per-call `samples[]`.
+ */
+export function detectLegacySummaryOnlyExport(
+  rawData: unknown
+): { outcomeCount: number; models: string[] } | null {
+  if (!rawData || typeof rawData !== "object" || Array.isArray(rawData)) return null;
+  const root = rawData as Record<string, unknown>;
+  if (!Array.isArray(root.outcomes) || root.outcomes.length === 0) return null;
+  const models: string[] = [];
+  let hasAnySamples = false;
+  let hasSummaryReports = false;
+  for (const rawOutcome of root.outcomes) {
+    if (!rawOutcome || typeof rawOutcome !== "object") continue;
+    const o = rawOutcome as Record<string, unknown>;
+    const stdRes = o.standardResult as Record<string, unknown> | undefined;
+    const stealthRes = o.stealthResult as Record<string, unknown> | undefined;
+    if (
+      (Array.isArray(stdRes?.samples) && stdRes.samples.length > 0) ||
+      (Array.isArray(stealthRes?.samples) && stealthRes.samples.length > 0)
+    ) {
+      hasAnySamples = true;
+    }
+    if (o.standardReport || o.stealthReport) {
+      hasSummaryReports = true;
+    }
+    if (typeof o.requestModelId === "string" && o.requestModelId) {
+      models.push(o.requestModelId);
+    }
+  }
+  if (!hasAnySamples && hasSummaryReports) {
+    return { outcomeCount: root.outcomes.length, models };
+  }
+  return null;
 }
 
 /**
@@ -139,42 +257,68 @@ export function extractEndpointSampleSets(rawData: unknown): EndpointSampleSet[]
     if (sets.length > 0) return sets;
   }
 
-  // Case 4: Skill CLI `compare` / `score-compare` JSON (`samplesA` & `samplesB`)
+  // Case 4: Skill CLI `compare` / `score-compare` or WebUI Compare JSON (`samplesA` & `samplesB`)
   if (Array.isArray(root.samplesA) || Array.isArray(root.samplesB)) {
     const sets: EndpointSampleSet[] = [];
     const sA = Array.isArray(root.samplesA) ? normalizeSamples(root.samplesA) : [];
     const sB = Array.isArray(root.samplesB) ? normalizeSamples(root.samplesB) : [];
+    const rawLabelA =
+      (typeof root.labelA === "string" && root.labelA) ||
+      sA[0]?.claimed_model ||
+      "endpoint-A";
+    const rawLabelB =
+      (typeof root.labelB === "string" && root.labelB) ||
+      sB[0]?.claimed_model ||
+      "endpoint-B";
+    const sameLabel = sA.length > 0 && sB.length > 0 && rawLabelA === rawLabelB;
     if (sA.length > 0) {
-      const labelA =
-        (typeof root.labelA === "string" && root.labelA) ||
-        sA[0]?.claimed_model ||
-        "endpoint-A";
-      sets.push({ label: labelA, claimedModel: sA[0]?.claimed_model || labelA, samples: sA });
+      sets.push({
+        label: sameLabel ? `${rawLabelA} [A]` : rawLabelA,
+        claimedModel: sA[0]?.claimed_model || rawLabelA,
+        samples: sA,
+      });
     }
     if (sB.length > 0) {
-      const labelB =
-        (typeof root.labelB === "string" && root.labelB) ||
-        sB[0]?.claimed_model ||
-        "endpoint-B";
-      sets.push({ label: labelB, claimedModel: sB[0]?.claimed_model || labelB, samples: sB });
+      sets.push({
+        label: sameLabel ? `${rawLabelB} [B]` : rawLabelB,
+        claimedModel: sB[0]?.claimed_model || rawLabelB,
+        samples: sB,
+      });
     }
     if (sets.length > 0) return sets;
   }
 
-  // Case 5: Single `check` / `score` JSON (`samples[]` + optional `report`)
+  // Case 5: Single `check` / `score` / WebUI report JSON (`samples[]` + optional `report` or legacy compact `claimed`)
   if (Array.isArray(root.samples)) {
-    const samples = normalizeSamples(root.samples);
+    const rep = (root.report ?? null) as VerificationReport | null;
+    const explicitBlind =
+      root.claimedModel === null ||
+      (root.sourceMode === "subagent_self_audit" &&
+        (!root.claimedModel || root.claimedModel === "self"));
+    const defaultClaimed = explicitBlind
+      ? ""
+      : (typeof root.claimedModel === "string" && root.claimedModel) ||
+        (typeof root.claimed === "string" && root.claimed) ||
+        (typeof root.model === "string" && root.model) ||
+        rep?.claimedModelInput ||
+        undefined;
+    const samples = normalizeSamples(root.samples, defaultClaimed);
     if (samples.length > 0) {
-      const rep = (root.report ?? null) as VerificationReport | null;
+      const sampleClaimed =
+        samples[0]?.claimed_model &&
+        samples[0].claimed_model !== "unknown" &&
+        samples[0].claimed_model !== "self"
+          ? samples[0].claimed_model
+          : "";
+      const claimed = explicitBlind ? "" : defaultClaimed ?? sampleClaimed;
       const label =
         (typeof root.model === "string" && root.model) ||
-        (typeof root.claimedModel === "string" && root.claimedModel) ||
-        samples[0]?.claimed_model ||
-        "unknown";
-      const claimed =
-        (typeof root.claimedModel === "string" && root.claimedModel) ||
-        rep?.claimedModelInput ||
-        label;
+        (typeof root.claimedModel === "string" && root.claimedModel && root.claimedModel !== "self"
+          ? root.claimedModel
+          : "") ||
+        (typeof root.claimed === "string" && root.claimed) ||
+        sampleClaimed ||
+        (root.sourceMode === "subagent_self_audit" ? "blind-self" : "unknown");
       return [
         {
           label,

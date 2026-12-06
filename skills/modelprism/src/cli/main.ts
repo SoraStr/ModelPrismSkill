@@ -41,6 +41,7 @@ import {
 } from "../discovery/modelDiscovery.js";
 import {
   analyzeAuditForensics,
+  detectLegacySummaryOnlyExport,
   extractEndpointSampleSets,
   type EndpointSampleSet,
 } from "../forensics/index.js";
@@ -839,12 +840,20 @@ async function runCli(argv: readonly string[]): Promise<number> {
       const labelB = getStringFlag(args, "label-b") ?? modelB;
 
       const [promptsBattery, thresholds] = await Promise.all([loadPrompts(), loadThresholds()]);
-      logProgress(quiet, `Comparing A=${labelA} vs B=${labelB} (${preset}, mode=${compareMode})...`);
+      const crossDeepOverrides =
+        compareMode === "cross_provider" && preset === "deep"
+          ? { languages: ["en", "zh"] as ("en" | "zh")[], repsT1: 6 }
+          : {};
+      logProgress(
+        quiet,
+        `Comparing A=${labelA} vs B=${labelB} (${preset}${compareMode === "cross_provider" && preset === "deep" ? " 20x6" : ""}, mode=${compareMode})...`
+      );
 
       const [resA, resB] = await Promise.all([
         collectProbes({
           target: { baseUrl: baseUrlA, apiKey: apiKeyA, model: modelA, protocol: protoA, extraHeaders: headersA },
           preset,
+          ...crossDeepOverrides,
           concurrency,
           timeoutMs,
           promptsBattery,
@@ -854,6 +863,7 @@ async function runCli(argv: readonly string[]): Promise<number> {
         collectProbes({
           target: { baseUrl: baseUrlB, apiKey: apiKeyB, model: modelB, protocol: protoB, extraHeaders: headersB },
           preset,
+          ...crossDeepOverrides,
           concurrency,
           timeoutMs,
           promptsBattery,
@@ -945,13 +955,15 @@ async function runCli(argv: readonly string[]): Promise<number> {
           defaultEnvVars: ["MODELPRISM_API_KEY_B", "MODELPRISM_API_KEY"],
         });
         const peerHeaders = parseHeaderFlags(args.multiFlags["header-b"] ?? args.multiFlags.header);
-        const secrets = collectCliSecrets([apiKey, peerKey], [extraHeaders, peerHeaders]);
+        const samePeerOrigin = !peerBaseUrl || peerBaseUrl.trim() === baseUrl.trim();
+        const resolvedPeerKey = peerKey ?? (samePeerOrigin ? apiKey : undefined);
+        const secrets = collectCliSecrets([apiKey, resolvedPeerKey], [extraHeaders, peerHeaders]);
         logProgress(quiet, `Running cross-endpoint 1-bit signature check...`);
         const res = await crossVerifyThinkingSignature(
           { baseUrl, apiKey, model, protocol: "anthropic-messages", extraHeaders },
           {
             baseUrl: peerBaseUrl ?? baseUrl,
-            apiKey: peerKey ?? apiKey,
+            apiKey: resolvedPeerKey,
             model: peerModel ?? model,
             protocol: "anthropic-messages",
             extraHeaders: peerHeaders,
@@ -1000,15 +1012,30 @@ async function runCli(argv: readonly string[]): Promise<number> {
       const rawJson = JSON.parse(readFileSync(resolve(inputPath), "utf8"));
       const endpoints = extractEndpointSampleSets(rawJson);
       if (endpoints.length === 0) {
+        const legacy = detectLegacySummaryOnlyExport(rawJson);
+        if (legacy) {
+          throw new Error(
+            `Legacy summary-only Easy Mode export detected (${legacy.outcomeCount} outcome(s): ${legacy.models.join(", ") || "unknown"}), which omits raw per-call samples[]. Re-export from ModelPrism >= v1.4 to run offline deep forensics.`
+          );
+        }
         throw new Error(`No recognizable ProbeSample sets found in "${inputPath}".`);
       }
       const { library } = await loadMergedReferenceLibrary(baselinesFile);
       logProgress(quiet, `Running offline deep forensics on ${endpoints.length} endpoint(s) from ${inputPath}...`);
+      const importedSourceMode =
+        rawJson && typeof rawJson === "object" && rawJson.sourceMode === "subagent_self_audit"
+          ? ("subagent_self_audit" as const)
+          : ("offline_import" as const);
+      const importedHarness =
+        rawJson && typeof rawJson === "object" && typeof rawJson.harness === "string"
+          ? rawJson.harness
+          : null;
       const forensics = await analyzeAuditForensics({
         endpoints,
         library,
         locale,
-        sourceMode: "offline_import",
+        sourceMode: importedSourceMode,
+        harness: importedHarness,
       });
 
       let reportMdAbs: string | undefined;
@@ -1087,11 +1114,18 @@ async function runCli(argv: readonly string[]): Promise<number> {
         }
       }
 
-      const claimedModel = claimedArg ?? samples[0]?.claimed_model ?? "self";
+      const rawClaimed = claimedArg ?? (samples[0]?.claimed_model !== "self" ? samples[0]?.claimed_model : undefined);
+      const claimedModel = rawClaimed?.trim() ?? "";
+      const isBlindRun = claimedModel.length === 0;
+      const displayLabel = isBlindRun
+        ? sourceMode === "subagent_self_audit"
+          ? "blind-self"
+          : "blind-target"
+        : claimedModel;
       const forensics = await analyzeAuditForensics({
         endpoints: [
           {
-            label: claimedModel,
+            label: displayLabel,
             claimedModel,
             samples,
             plannedCalls,
@@ -1111,8 +1145,12 @@ async function runCli(argv: readonly string[]): Promise<number> {
         const md = renderForensicsMarkdownReport({
           title:
             sourceMode === "subagent_self_audit"
-              ? `ModelPrism 宿主机 Subagent 自检报告（标称：${claimedModel}）`
-              : `ModelPrism 离线评分报告（${claimedModel}）`,
+              ? isBlindRun
+                ? "ModelPrism 宿主机 Subagent 盲测自检报告"
+                : `ModelPrism 宿主机 Subagent 自检报告（标称：${claimedModel}）`
+              : isBlindRun
+                ? "ModelPrism 离线盲测评分报告"
+                : `ModelPrism 离线评分报告（${claimedModel}）`,
           forensics,
           locale,
         });
@@ -1124,7 +1162,7 @@ async function runCli(argv: readonly string[]): Promise<number> {
         command: "score",
         sourceMode,
         harness,
-        claimedModel,
+        claimedModel: isBlindRun ? null : claimedModel,
         plannedCalls,
         failedCalls,
         missingTrialKeysCount: ingested.missingTrialKeys.length,
@@ -1229,6 +1267,15 @@ async function runCli(argv: readonly string[]): Promise<number> {
         if (!id) throw new Error("library show requires --id <modelId>");
         const found = resolveReferenceModel(library, id);
         if (!found) throw new Error(`Model not found in reference library: ${id}`);
+        const swatchExclusivity: Record<string, { modelCount: number; librarySize: number }> = {};
+        for (const hex of found.signatureSwatches ?? []) {
+          const upper = hex.toUpperCase();
+          let count = 0;
+          for (const m of library.models) {
+            if ((m.signatureSwatches ?? []).some((s) => s.toUpperCase() === upper)) count++;
+          }
+          swatchExclusivity[upper] = { modelCount: count, librarySize: library.models.length };
+        }
         writeJsonOutput(
           {
             ok: true,
@@ -1247,6 +1294,7 @@ async function runCli(argv: readonly string[]): Promise<number> {
                 found.implicitCells && Object.keys(found.implicitCells).length > 0
               ),
               signatureSwatches: found.signatureSwatches,
+              swatchExclusivity,
             },
           },
           []

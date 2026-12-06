@@ -166,8 +166,8 @@ export function explainSigCheckPlain(
   if ("originalHttpStatus" in res) {
     if (res.status === "cryptographically_verified") {
       return isZh
-        ? "**密码学互验通过**：A 端生成的思考签名原样给 B 端可正常通过（HTTP 200），改动 1 bit 即被 B 端严格拒收（HTTP 400），说明两端同属真品 Anthropic 签名校验体系。"
-        : "**Cryptographically verified**: Signature from A is accepted verbatim by B (200) and rejected when flipped by 1 bit (400).";
+        ? "**跨端思考签名互验通过**：A 端生成的思考签名原样给 B 端可正常通过（HTTP 200），改动 1 bit 即被 B 端严格拒收（HTTP 400），说明两端共用同一签名校验体系。"
+        : "**Cross-endpoint signature verified**: Signature from A is accepted verbatim by B (200) and rejected when flipped by 1 bit (400), confirming shared signature validation.";
     }
     if (res.status === "verifier_not_strict") {
       return isZh
@@ -180,19 +180,24 @@ export function explainSigCheckPlain(
         : "**Original signature rejected**: Signature from A failed verification on B.";
     }
     return isZh
-      ? `**未能完成密码学互验（${res.status}）**：${res.detail}`
+      ? `**未能完成签名互验（${res.status}）**：${res.detail}`
       : `**Cross-signature check inconclusive (${res.status})**: ${res.detail}`;
   }
 
   if (res.status === "verified_strict") {
     return isZh
-      ? `**密码学签名自验通过（极强官方真品证据）**：端点返回了原生 Protobuf 思考签名（${res.signatureLen} 字符），且任意翻转 1 bit 回传后被严格拒收（HTTP ${res.tamperHttpStatus}）。`
-      : `**Cryptographically verified genuine**: Returned native Protobuf thinking signature (${res.signatureLen} chars) and rejected 1-bit tampering (HTTP ${res.tamperHttpStatus}).`;
+      ? `**思考签名自检通过（对照组 ${res.controlHttpStatus ?? 200} + 篡改组 ${res.tamperHttpStatus}）**：端点返回原生 Protobuf 思考签名（${res.signatureLen} 字符），原样回传通过（HTTP ${res.controlHttpStatus ?? 200}），任意翻转 1 bit 后被严格拒收（HTTP ${res.tamperHttpStatus}）。注意：单端自检无法排除中转自签自验，确认官方同源需与可信官方端做跨端互验。`
+      : `**Thinking signature self-check passed (control ${res.controlHttpStatus ?? 200}, tamper ${res.tamperHttpStatus})**: Returned a native Protobuf signature (${res.signatureLen} chars), accepted unmodified replay (HTTP ${res.controlHttpStatus ?? 200}), and rejected 1-bit tampering (HTTP ${res.tamperHttpStatus}). Note: single-endpoint checks cannot rule out self-signed relays; cross-verify against a trusted official endpoint to confirm shared keys.`;
+  }
+  if (res.status === "control_rejected") {
+    return isZh
+      ? `**对照组未通过（HTTP ${res.controlHttpStatus}）**：端点连自身原样思考块回传也拒收，说明该网关不支持多轮历史思考签名回传，无法完成 1-bit 验签。`
+      : `**Control turn rejected (HTTP ${res.controlHttpStatus})**: Endpoint rejected its own unmodified thinking block; multi-turn thinking signature replay is unsupported.`;
   }
   if (res.status === "ignored_by_proxy") {
     return isZh
-      ? `**签名被代理忽略/放行（高风险）**：把思考签名篡改 1 bit 回传仍返回 HTTP ${res.tamperHttpStatus}，这是第三方中转剥离思考块或逆向代理的典型表现。`
-      : `**Signature ignored by proxy**: 1-bit tampered signature still returned HTTP ${res.tamperHttpStatus}.`;
+      ? `**签名被代理忽略/放行（高风险）**：原样与篡改 1 bit 的思考签名回传均返回 HTTP ${res.tamperHttpStatus}，这是第三方中转剥离思考块或逆向代理的典型表现。`
+      : `**Signature ignored by proxy**: Both unmodified and 1-bit tampered signatures returned HTTP ${res.tamperHttpStatus}.`;
   }
   if (res.status === "forged_uuid_signature") {
     return isZh

@@ -1,5 +1,6 @@
 import {
   computeAggregateDistance,
+  computeExcessDispersion,
   groupSamplesByCell,
   loadReferenceLibrary,
   loadThresholds,
@@ -92,9 +93,12 @@ function rankPureColorAgainstLibrary(
   topSameVendor: PureColorRankEntry[];
 } {
   const qMap = groupSamplesByCell(ep.samples, 1.0);
-  if (Object.keys(qMap).length < 2) {
+  const qKeys = Object.keys(qMap);
+  if (qKeys.length < 2) {
     return { claimedStd: null, claimedCot: null, topOverall: [], topSameVendor: [] };
   }
+  const hasImp = qKeys.some((k) => k.startsWith("imp_"));
+  const hasStd = qKeys.some((k) => !k.startsWith("imp_"));
 
   const rows: PureColorRankEntry[] = [];
   let claimedStd: PureColorRankEntry | null = null;
@@ -102,7 +106,20 @@ function rankPureColorAgainstLibrary(
 
   for (const m of library.models) {
     for (const profile of ["standard", "cot_low"] as const) {
-      const refCells = profile === "standard" ? m.cells : m.cotCells;
+      const refCells =
+        hasImp && !hasStd
+          ? profile === "standard"
+            ? m.implicitCells
+            : m.cotImplicitCells
+          : hasImp && hasStd
+            ? profile === "standard"
+              ? { ...m.cells, ...(m.implicitCells ?? {}) }
+              : m.cotCells || m.cotImplicitCells
+                ? { ...(m.cotCells ?? {}), ...(m.cotImplicitCells ?? {}) }
+                : undefined
+            : profile === "standard"
+              ? m.cells
+              : m.cotCells;
       if (!refCells || Object.keys(refCells).length === 0) continue;
       const agg = computeAggregateDistance(qMap, toSummaryMap(refCells), {
         includeReasoningSideChannel: false,
@@ -195,29 +212,81 @@ export async function analyzeAuditForensics(options: {
       ...syntaxAudit.findings
     );
 
-    // Anti-false-attribution dispersion guard: high excess dispersion shrinks unbiased U-stat
-    const excessDisp = verdict.attributionGate?.excessDispersion ?? 0;
-    const top1 = pureColor.topOverall[0];
-    const highDispersionUShrinkageRisk = Boolean(
-      excessDisp > 0.08 &&
-        top1 &&
-        top1.uRegClipped !== null &&
-        top1.uRegClipped < 0.06 &&
-        top1.hexJsd > 0.55 &&
-        top1.hybrid > 0.35 &&
-        (!refModel || top1.modelId !== refModel.id)
+    // Anti-false-attribution dispersion guard: high excess dispersion shrinks unbiased U-stat.
+    // Always evaluate against the same candidate whose excess dispersion was computed (verdict.topCandidate first),
+    // and only fall back to pureColor.topOverall[0] using its own excess dispersion and explicit secondary-rank labeling.
+    const qMap = groupSamplesByCell(ep.samples, 1.0);
+    const verdictTop = verdict.topCandidate;
+    const verdictExcessDisp = verdict.attributionGate?.excessDispersion ?? 0;
+    const verdictTopRisk = Boolean(
+      verdictExcessDisp > 0.08 &&
+        verdictTop &&
+        verdictTop.metrics.u_reg_clipped !== null &&
+        verdictTop.metrics.u_reg_clipped < 0.06 &&
+        verdictTop.metrics.hex_jsd > 0.55 &&
+        verdictTop.metrics.hybrid > 0.35 &&
+        (!refModel || verdictTop.modelId !== refModel.id)
     );
 
-    if (highDispersionUShrinkageRisk && top1) {
+    const pureTop = pureColor.topOverall[0] ?? null;
+    let pureTopOwnExcessDisp: number | null = null;
+    if (!verdictTopRisk && pureTop && (!verdictTop || pureTop.modelId !== verdictTop.modelId)) {
+      const pureModel = library.models.find((m) => m.id === pureTop.modelId);
+      if (pureModel) {
+        const qKeys = Object.keys(qMap);
+        const hasImp = qKeys.some((k) => k.startsWith("imp_"));
+        const hasStd = qKeys.some((k) => !k.startsWith("imp_"));
+        const pureRefCells =
+          hasImp && !hasStd
+            ? pureTop.profile === "standard"
+              ? pureModel.implicitCells
+              : pureModel.cotImplicitCells
+            : hasImp && hasStd
+              ? pureTop.profile === "standard"
+                ? { ...pureModel.cells, ...(pureModel.implicitCells ?? {}) }
+                : { ...(pureModel.cotCells ?? {}), ...(pureModel.cotImplicitCells ?? {}) }
+              : pureTop.profile === "standard"
+                ? pureModel.cells
+                : pureModel.cotCells;
+        if (pureRefCells) {
+          pureTopOwnExcessDisp = computeExcessDispersion(toSummaryMap(pureRefCells), qMap);
+        }
+      }
+    }
+    const pureTopRisk = Boolean(
+      !verdictTopRisk &&
+        pureTop &&
+        pureTopOwnExcessDisp !== null &&
+        pureTopOwnExcessDisp > 0.08 &&
+        pureTop.uRegClipped !== null &&
+        pureTop.uRegClipped < 0.06 &&
+        pureTop.hexJsd > 0.55 &&
+        pureTop.hybrid > 0.35 &&
+        (!refModel || pureTop.modelId !== refModel.id)
+    );
+    const highDispersionUShrinkageRisk = verdictTopRisk || pureTopRisk;
+
+    if (verdictTopRisk && verdictTop) {
       findings.push({
         id: `dispersion_guard:${ep.label}`,
         severity: "strong_signal",
         category: "dispersion_guard",
         affectedModels: [ep.label],
-        title: `${ep.label} 超散度偏高（Δ=+${excessDisp.toFixed(3)}），警惕无偏 U 距离偏小引发假归因`,
-        observation: `虽然到 ${top1.modelId} 的无偏 U 距离较小（u=${top1.uRegClipped?.toFixed(4)}），但精确色号散度（hex_jsd=${top1.hexJsd.toFixed(3)}）与混合距离（hybrid=${top1.hybrid.toFixed(4)}）仍远超同模型门槛。`,
+        title: `${ep.label} 超散度偏高（Δ=+${verdictExcessDisp.toFixed(3)}），警惕无偏 U 距离偏小引发假归因`,
+        observation: `虽然到主归因 Top1 ${verdictTop.modelId} 的无偏 U 距离较小（u=${verdictTop.metrics.u_reg_clipped?.toFixed(4)}），但精确色号散度（hex_jsd=${verdictTop.metrics.hex_jsd.toFixed(3)}）与混合距离（hybrid=${verdictTop.metrics.hybrid.toFixed(4)}）仍远超同模型门槛。`,
         interpretation:
           "无偏 U 统计量会减去端点自身的内部散度；当后端混流、温度过高或分布异常发散时，U 值会被人为拉低，不可据此强行归因为该候选模型。",
+      });
+    } else if (pureTopRisk && pureTop && pureTopOwnExcessDisp !== null) {
+      findings.push({
+        id: `dispersion_guard:${ep.label}`,
+        severity: "strong_signal",
+        category: "dispersion_guard",
+        affectedModels: [ep.label],
+        title: `${ep.label} 独立纯色口径超散度偏高（Δ=+${pureTopOwnExcessDisp.toFixed(3)}），警惕无偏 U 距离偏小引发假归因`,
+        observation: `独立纯色能量排名榜首为 ${pureTop.modelId}[${pureTop.profile}]（注意：与主归因 Top1 ${verdictTop?.modelId ?? "无"} 不同口径）；虽然其无偏 U 距离较小（u=${pureTop.uRegClipped?.toFixed(4)}），但精确色号散度（hex_jsd=${pureTop.hexJsd.toFixed(3)}）与混合距离（hybrid=${pureTop.hybrid.toFixed(4)}）仍远超同模型门槛。`,
+        interpretation:
+          "无偏 U 统计量会减去端点自身的内部散度；当采样本身发散或与该候选基线熵差较大时，U 值会被人为拉低，不可据此强行归因为该模型。",
       });
     }
 

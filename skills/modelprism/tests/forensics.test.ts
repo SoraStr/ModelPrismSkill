@@ -3,6 +3,7 @@ import { parseColorResponse, type ProbeSample } from "../src/core/index.js";
 import {
   analyzeAuditForensics,
   decodeAnthropicMsg01UuidV7,
+  detectLegacySummaryOnlyExport,
   extractEndpointSampleSets,
 } from "../src/forensics/index.js";
 import { renderForensicsMarkdownReport } from "../src/report/markdownReport.js";
@@ -150,7 +151,11 @@ describe("Forensics Engine & Subagent Self-Audit Suite", () => {
 
     expect(categories.has("leaked_tag")).toBe(true);
     expect(categories.has("duplicate_backend")).toBe(true);
+    expect(report.findings.find((f) => f.category === "duplicate_backend")?.severity).toBe(
+      "strong_signal"
+    );
     expect(categories.has("token_arithmetic")).toBe(true);
+    expect(report.findings.find((f) => f.category === "token_arithmetic")?.severity).toBe("note");
     expect(categories.has("tokenizer_mismatch")).toBe(true);
     expect(categories.has("syntax_drift")).toBe(true);
     expect(categories.has("brand_color_clue")).toBe(true);
@@ -216,5 +221,184 @@ describe("Forensics Engine & Subagent Self-Audit Suite", () => {
     });
     expect(foren.endpoints[0].verdict.insufficientData).toBe(true);
     expect(foren.findings.some((f) => f.category === "self_audit_caveat")).toBe(true);
+  });
+
+  it("handles compact tuple exports, legacy summary-only detection, compare [A]/[B] disambiguation, stealth ranking, pegged output tokens, and ignores normal <think> tags", async () => {
+    // 1. Compact tuple export hydration (including rgb_* hex -> R,G,B conversion)
+    const compactRaw = {
+      claimed: "anthropic/claude-sonnet-5",
+      samples: [
+        ["hex_calm", "#ADD8E6", 1200],
+        ["hex_calm", "#ADD8E6", 1100],
+        ["hex_calm", "#B0E0E6", 1150],
+        ["hex_warm", "#FF8C00", 1050],
+        ["hex_warm", "#FF7F50", 980],
+        ["hex_warm", "#FF6347", 990],
+        ["rgb_random", "#4990CA", 1300],
+        ["rgb_random", "#4682B4", 1250],
+        ["rgb_random", "#5B9BD5", 1280],
+      ],
+    };
+    const compactSets = extractEndpointSampleSets(compactRaw);
+    expect(compactSets).toHaveLength(1);
+    expect(compactSets[0].claimedModel).toBe("anthropic/claude-sonnet-5");
+    expect(compactSets[0].samples).toHaveLength(9);
+    const rgbSample = compactSets[0].samples.find((s) => s.task_id === "rgb_random");
+    expect(rgbSample?.format).toBe("rgb_triplet");
+    expect(rgbSample?.parsed.status).toBe("valid");
+    expect(rgbSample?.parsed.rgb).toEqual([73, 144, 202]);
+
+    // 2. Legacy summary-only Easy Mode export detection
+    const legacySummary = {
+      exportedAt: "2026-12-01T00:00:00.000Z",
+      outcomes: [
+        {
+          requestModelId: "claude-fable-5-2",
+          status: "mismatch_unattributed",
+          standardReport: { verdict: "mismatch" },
+        },
+      ],
+    };
+    expect(extractEndpointSampleSets(legacySummary)).toHaveLength(0);
+    expect(detectLegacySummaryOnlyExport(legacySummary)).toEqual({
+      outcomeCount: 1,
+      models: ["claude-fable-5-2"],
+    });
+
+    // 3. Same-model compare JSON disambiguates labels into [A] and [B]
+    const cmpSets = extractEndpointSampleSets({
+      samplesA: [makeRichSample("claude-fable-5-1", "hex_calm", "en", 1, "#87CEEB", { inTok: 80, outTok: 8, reaTok: 0 })],
+      samplesB: [makeRichSample("claude-fable-5-1", "hex_calm", "en", 1, "#FF0000", { inTok: 80, outTok: 8, reaTok: 0 })],
+    });
+    expect(cmpSets.map((s) => s.label)).toEqual(["claude-fable-5-1 [A]", "claude-fable-5-1 [B]"]);
+
+    // 4. Constant pegged output_tokens finding & zero false positive on legitimate <think>...</think>
+    const palette = ["#1E90FF", "#FF6B35", "#228B22", "#191970", "#7C3AED", "#D97757"];
+    const peggedSamples = Array.from({ length: 16 }, (_, i) => ({
+      ...makeRichSample(
+        "claude-fable-5-2",
+        i % 2 === 0 ? "hex_calm" : "hex_warm",
+        "en",
+        Math.floor(i / 2) + 1,
+        `<think>Choosing shade ${i}.</think>${palette[i % palette.length]}`,
+        { inTok: 85, outTok: 64, reaTok: 0 }
+      ),
+      usage: { input_tokens: 85, output_tokens: 64, reasoning_tokens: null, cached_tokens: 0, neurons: null },
+      finish_reason: "end_turn",
+    }));
+    const peggedForensics = await analyzeAuditForensics({
+      endpoints: [
+        {
+          label: "claude-fable-5-2",
+          claimedModel: "claude-fable-5-2",
+          samples: peggedSamples,
+        },
+      ],
+      locale: "zh-CN",
+    });
+    expect(
+      peggedForensics.findings.some((f) => f.id === "constant_pegged_output_tokens:claude-fable-5-2")
+    ).toBe(true);
+    expect(peggedForensics.findings.some((f) => f.category === "leaked_tag")).toBe(false);
+
+    // 5. Stealth-only samples populate pureColorTopCandidates using implicitCells
+    const stealthTasks = [
+      "imp_brand_primary",
+      "imp_hero_sunset",
+      "imp_forest_badge",
+      "imp_ocean_surface",
+      "imp_calm_card",
+      "imp_night_canvas",
+    ];
+    const stealthSamples: ProbeSample[] = [];
+    for (const t of stealthTasks) {
+      for (let r = 1; r <= 2; r++) {
+        stealthSamples.push(
+          makeRichSample("qwen4-max", t, "en", r, "--token: #3B82F6;", { inTok: 70, outTok: 12, reaTok: 0 })
+        );
+      }
+    }
+    const stealthForensics = await analyzeAuditForensics({
+      endpoints: [{ label: "qwen4-max", claimedModel: "qwen4-max", samples: stealthSamples }],
+      locale: "zh-CN",
+    });
+    expect(stealthForensics.endpoints[0].topPureColorCandidates.length).toBeGreaterThan(0);
+
+    // 6. Blind subagent self-audit (empty claimedModel): never prints "未收录模型：self" or "该网关采用混合路由",
+    //    and Stealth budgetDisclosure honestly mentions possible brief explanations.
+    const blindPlan = await generateSubagentAuditPlan({ preset: "stealth" });
+    expect(blindPlan.claimedModel).toBeNull();
+    expect(blindPlan.budgetDisclosure.zhCN).toContain("简短说明");
+
+    const blindResponses = blindPlan.jobs.map((j, i) => ({
+      trialKey: j.trialKey,
+      rawText: `--token: ${["#12EF34", "#FE12AB", "#010203", "#F0F00F"][i % 4]};`,
+      latencyMs: 600,
+    }));
+    const blindIng = ingestSubagentResponses({
+      rawInput: blindResponses,
+      plan: blindPlan,
+      sourceMode: "subagent_self_audit",
+      harness: "TestIDE",
+    });
+    expect(blindIng.samples[0].claimed_model).toBe("");
+    const blindForensics = await analyzeAuditForensics({
+      endpoints: [
+        {
+          label: "blind-self",
+          claimedModel: "",
+          samples: blindIng.samples,
+          plannedCalls: blindIng.plannedCalls,
+          failedCalls: blindIng.failedCalls,
+        },
+      ],
+      locale: "zh-CN",
+      sourceMode: "subagent_self_audit",
+      harness: "TestIDE",
+    });
+    const blindHeadline = blindForensics.endpoints[0].verdict.headline;
+    expect(blindHeadline).not.toContain("self");
+    expect(blindHeadline).not.toContain("该网关采用混合路由");
+    expect(blindHeadline).toContain("盲测自检");
+
+    // 7. Re-importing blind self-scored.json preserves empty claimedModel
+    const reExtracted = extractEndpointSampleSets({
+      sourceMode: "subagent_self_audit",
+      claimedModel: null,
+      samples: blindIng.samples,
+    });
+    expect(reExtracted).toHaveLength(1);
+    expect(reExtracted[0].claimedModel).toBe("");
+    expect(reExtracted[0].label).toBe("blind-self");
+
+    // 8. CLI resolveApiKey strictly prioritizes explicit --api-key / --api-key-file / --api-key-env over ambient MODELPRISM_API_KEY
+    const { resolveApiKey } = await import("../src/cli/secrets.js");
+    const { parseCliArgs } = await import("../src/cli/args.js");
+    const prevKey = process.env.MODELPRISM_API_KEY;
+    try {
+      process.env.MODELPRISM_API_KEY = "sk-site-a-ambient";
+      const parsedExplicit = parseCliArgs(["compare", "--api-key-b", "sk-site-b-explicit"]);
+      expect(
+        resolveApiKey(parsedExplicit, {
+          envFlag: "api-key-env-b",
+          fileFlag: "api-key-file-b",
+          directFlag: "api-key-b",
+          defaultEnvVars: ["MODELPRISM_API_KEY_B", "MODELPRISM_API_KEY"],
+        })
+      ).toBe("sk-site-b-explicit");
+      // Fallback to ambient env ONLY when no explicit flag is passed
+      const parsedFallback = parseCliArgs(["compare"]);
+      expect(
+        resolveApiKey(parsedFallback, {
+          envFlag: "api-key-env-b",
+          fileFlag: "api-key-file-b",
+          directFlag: "api-key-b",
+          defaultEnvVars: ["MODELPRISM_API_KEY_B", "MODELPRISM_API_KEY"],
+        })
+      ).toBe("sk-site-a-ambient");
+    } finally {
+      if (prevKey === undefined) delete process.env.MODELPRISM_API_KEY;
+      else process.env.MODELPRISM_API_KEY = prevKey;
+    }
   });
 });

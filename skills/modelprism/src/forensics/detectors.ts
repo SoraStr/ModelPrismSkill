@@ -21,7 +21,14 @@ import type {
 const B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 
 const LEAKED_CONTROL_TAG_RE =
-  /(<\/?(?:thinking_mode|max_thinking_length|thinking|think|antThinking|reflection|reasoning|system|tool_call|function_calls)[^>]*>|<\|[a-z0-9_]+\|>|\[\/?INST\])/i;
+  /(<\/?(?:thinking_mode|max_thinking_length|antThinking|system|tool_call|function_calls)[^>]*>|<\|[a-z0-9_]+\|>|\[\/?INST\])/i;
+
+const TRUNCATED_FINISH_REASONS = new Set([
+  "length",
+  "max_tokens",
+  "max_output_tokens",
+  "incomplete",
+]);
 
 const INTERCEPT_SHORT_WORDS = new Set(["pong", "ping", "ok", "okay", "hello", "hi", "test"]);
 
@@ -234,6 +241,15 @@ export function analyzeEndpointTokens(ep: EndpointSampleSet): {
   const arithmeticAnomalies: TokenAuditStats["arithmeticAnomalies"] = [];
   const rawToDiffs = new Map<string, Set<number>>();
   const cellInputMap: Record<string, number> = {};
+  const runHasSeparateReasoningBilling = ep.samples.some(
+    (s) =>
+      typeof s.usage?.output_tokens === "number" &&
+      typeof s.usage?.reasoning_tokens === "number" &&
+      Number.isFinite(s.usage.output_tokens) &&
+      Number.isFinite(s.usage.reasoning_tokens) &&
+      s.usage.reasoning_tokens > 0 &&
+      s.usage.output_tokens < s.usage.reasoning_tokens
+  );
 
   for (const s of ep.samples) {
     const u = s.usage;
@@ -252,13 +268,13 @@ export function analyzeEndpointTokens(ep: EndpointSampleSet): {
       if (reaTok > 0) cotNonZeroCount++;
     }
 
-    if (outTok !== null && reaTok !== null) {
+    if (outTok !== null && reaTok !== null && outTok > reaTok && !runHasSeparateReasoningBilling) {
       const diff = outTok - reaTok;
       const raw = (s.raw_text ?? "").trim();
       const key = String(diff);
       if (s.format === "hex") {
         hexVisibleDist[key] = (hexVisibleDist[key] ?? 0) + 1;
-        if (s.parsed.status === "valid" && /^#[0-9a-fA-F]{6}$/.test(raw) && diff <= 2) {
+        if (s.parsed.status === "valid" && /^#[0-9a-fA-F]{6}$/.test(raw) && diff <= 1) {
           arithmeticAnomalies.push({
             trialKey: s.trial_key,
             responseId: s.response_id ?? null,
@@ -271,7 +287,7 @@ export function analyzeEndpointTokens(ep: EndpointSampleSet): {
         }
       } else if (s.format === "rgb_triplet") {
         rgbVisibleDist[key] = (rgbVisibleDist[key] ?? 0) + 1;
-        if (s.parsed.status === "valid" && /^\d{1,3},\s*\d{1,3},\s*\d{1,3}$/.test(raw) && diff <= 3) {
+        if (s.parsed.status === "valid" && /^\d{1,3},\s*\d{1,3},\s*\d{1,3}$/.test(raw) && diff <= 2) {
           arithmeticAnomalies.push({
             trialKey: s.trial_key,
             responseId: s.response_id ?? null,
@@ -331,13 +347,13 @@ export function analyzeEndpointTokens(ep: EndpointSampleSet): {
   if (arithmeticAnomalies.length > 0) {
     findings.push({
       id: `token_arithmetic:${ep.label}`,
-      severity: "hard_evidence",
+      severity: "note",
       category: "token_arithmetic",
       affectedModels: [ep.label],
-      title: `${ep.label} 出现物理上不可能的 Token 算术`,
-      observation: `${arithmeticAnomalies.length} 条有效色值样本的 (output_tokens - reasoning_tokens) 仅剩 1–3 个可见 token（例如 "${arithmeticAnomalies[0].rawText}" 报告 output=${arithmeticAnomalies[0].outputTokens}, reasoning=${arithmeticAnomalies[0].reasoningTokens}，仅剩 ${arithmeticAnomalies[0].visibleDiff} token）。`,
+      title: `${ep.label} 出现偏低可见 Token 差值（计费口径诊断线索）`,
+      observation: `${arithmeticAnomalies.length} 条有效色值样本的 (output_tokens - reasoning_tokens) 仅剩 1–2 个可见 token（例如 "${arithmeticAnomalies[0].rawText}" 报告 output=${arithmeticAnomalies[0].outputTokens}, reasoning=${arithmeticAnomalies[0].reasoningTokens}，差值 ${arithmeticAnomalies[0].visibleDiff} token）。`,
       interpretation:
-        "完整的 7 字符 #RRGGBB 或 RGB 三元组在主流 BPE 分词器下至少需要 4–9 个可见 token。这高度指向网关/逆向代理在本地估算或错误拆分了 usage（如 Kiro 逆向代理），或后端并非所宣称的原生官方计费通道。",
+        "部分上游供应商采用与正文不同的统计口径拆分 reasoning_tokens，也可能反映代理层估算了 usage 字段；本项仅作为辅助计费诊断线索，不单独作为换芯定罪或扣分依据。",
       evidenceSamples: arithmeticAnomalies.slice(0, 5).map((a) => ({
         trialKey: a.trialKey,
         responseId: a.responseId,
@@ -345,6 +361,53 @@ export function analyzeEndpointTokens(ep: EndpointSampleSet): {
         detail: `out=${a.outputTokens}, rea=${a.reasoningTokens}, visible_diff=${a.visibleDiff}`,
       })),
     });
+  }
+
+  // Constant pegged output_tokens across diverse non-truncated outputs (e.g. 120/120 calls all billing exactly 64)
+  const nonTruncSamples = ep.samples.filter((s) => {
+    const outTok = s.usage?.output_tokens;
+    if (typeof outTok !== "number" || !Number.isFinite(outTok) || outTok <= 0) return false;
+    const fr = (s.finish_reason ?? "").trim().toLowerCase();
+    return !TRUNCATED_FINISH_REASONS.has(fr);
+  });
+  if (nonTruncSamples.length >= 12) {
+    const outCounts = new Map<number, number>();
+    for (const s of nonTruncSamples) {
+      const v = Math.round(s.usage!.output_tokens!);
+      outCounts.set(v, (outCounts.get(v) ?? 0) + 1);
+    }
+    const [topVal, topCount] = Array.from(outCounts.entries()).sort((a, b) => b[1] - a[1])[0];
+    if (topVal >= 32 && topCount / nonTruncSamples.length >= 0.9) {
+      const peggedSamples = nonTruncSamples.filter(
+        (s) => Math.round(s.usage!.output_tokens!) === topVal
+      );
+      const distinctRaws = new Set(
+        peggedSamples
+          .map((s) => (s.raw_text ?? "").trim())
+          .filter((txt) => txt.length > 0)
+      );
+      const explainedByReasoning = peggedSamples.filter(
+        (s) => typeof s.usage?.reasoning_tokens === "number" && s.usage.reasoning_tokens > 0
+      ).length;
+      if (distinctRaws.size >= 4 && explainedByReasoning / peggedSamples.length < 0.5) {
+        findings.push({
+          id: `constant_pegged_output_tokens:${ep.label}`,
+          severity: "strong_signal",
+          category: "token_arithmetic",
+          affectedModels: [ep.label],
+          title: `${ep.label} 输出 Token 恒定锁死在 ${topVal}（疑似伪造或按上限计费）`,
+          observation: `${topCount}/${nonTruncSamples.length} 条未截断调用在产出 ${distinctRaws.size} 种不同色值文本时，usage.output_tokens 一律上报为 ${topVal}（且无对应 reasoning_tokens）。`,
+          interpretation:
+            "真实模型输出不同长度的 Hex/RGB 文本不可能全部恰好消耗完全相同的偏高输出 Token；该特征强烈指向中转站按 max_tokens 固定扣费或伪造了 usage 计费字段。",
+          evidenceSamples: peggedSamples.slice(0, 5).map((s) => ({
+            trialKey: s.trial_key,
+            responseId: s.response_id ?? null,
+            rawText: (s.raw_text ?? "").trim().slice(0, 120),
+            detail: `out=${s.usage?.output_tokens}, finish_reason=${s.finish_reason ?? "null"}`,
+          })),
+        });
+      }
+    }
   }
 
   if (unstableRawVisibleTokens.length >= 3) {
@@ -593,17 +656,17 @@ export async function computePairwiseMatrix(
 
       if (suspectedSharedBackend) {
         const refCompareNote = referencePairStd
-          ? `作为对照，真品库中 ${refA?.id} 与 ${refB?.id} 差异极大（标准模式 u=${referencePairStd.u?.toFixed(4) ?? "n/a"}, hybrid=${referencePairStd.h.toFixed(4)}）。`
+          ? `作为对照，真品库中 ${refA?.id} 与 ${refB?.id} 的参考距离为 u=${referencePairStd.u?.toFixed(4) ?? "n/a"}, hybrid=${referencePairStd.h.toFixed(4)}。`
           : "";
         findings.push({
           id: `duplicate_backend:${a.label}:${b.label}`,
-          severity: "hard_evidence",
+          severity: "strong_signal",
           category: "duplicate_backend",
           affectedModels: [a.label, b.label],
-          title: `${a.label} 与 ${b.label} 实测几乎完全同分布（极疑似指向同一底层模型）`,
-          observation: `两端口实测距离远低于同模型阈值（u=${uVal?.toFixed(4) ?? "n/a"} ≤ ${tauMid.toFixed(4)}, hybrid=${(cmpSame.metrics?.hybrid ?? 0).toFixed(4)}, 置换检验 p=${pVal?.toFixed(3) ?? "n/a"}），统计学上无法区分。${refCompareNote}`,
+          title: `${a.label} 与 ${b.label} 实测颜色分布高度重叠（疑似指向同一底层模型）`,
+          observation: `两端口实测距离落入同模型门槛（u=${uVal?.toFixed(4) ?? "n/a"} ≤ ${tauMid.toFixed(4)}, hybrid=${(cmpSame.metrics?.hybrid ?? 0).toFixed(4)}, 置换检验 p=${pVal?.toFixed(3) ?? "n/a"}）。${refCompareNote}`,
           interpretation:
-            "即使暂不判断底层真实型号是什么，这两个对外宣称不同型号的接口几乎不可能同时为各自真品，极可能被中转站路由到了同一个底层模型。",
+            "同站两两查重属于强信号而非单独定罪硬证据（部分同家族/同厂商不同档位模型在有限预算下也存在一定误报率，如 GPT 同代 base 与 -pro 变体在留出评测中难以仅凭色彩分布区分）；建议结合响应头/思考签名/Token 口径与更大预算跨窗复核。",
         });
       }
     }

@@ -103,8 +103,14 @@ var EN_US = {
     mismatchUnknown: (claimed) => `Does not match ${claimed}`,
     mismatchLowNeighbors: (claimed) => `Does not match ${claimed} \u2014 No close model in library / gateway uses mixed routing`,
     suspiciousTightUnlisted: (claimed) => `Borderline match for ${claimed} \u2014 No close baseline in library (single-model distribution)`,
-    unknownModel: (claimed) => `Unlisted model: ${claimed}`,
-    unknownModelLowNeighbors: (claimed) => claimed ? `Unlisted model: ${claimed} \u2014 No close model in library / gateway uses mixed routing` : "No close model in library / gateway uses mixed routing",
+    unknownModel: (claimed, top) => claimed.trim() ? `Unlisted model: ${claimed}` : top ? `Blind check complete \u2014 closest to ${top}` : "Blind check complete",
+    unknownModelLowNeighbors: (claimed, isSelfAudit) => {
+      const clean = claimed.trim();
+      if (isSelfAudit) {
+        return clean ? `Unlisted model: ${clean} \u2014 No high-confidence library match (or shifted by host harness)` : "Blind self-audit \u2014 No high-confidence library match (unlisted model or host harness shift)";
+      }
+      return clean ? `Unlisted model: ${clean} \u2014 No close model in library / gateway uses mixed routing` : "Blind check \u2014 No close model in library / gateway uses mixed routing";
+    },
     unknownStealthMissing: (claimed) => `No Stealth baseline for ${claimed}`,
     insufficientReference: (claimed) => `Reference baseline has too few samples: ${claimed}`,
     insufficientData: () => "Insufficient valid responses to verify"
@@ -126,8 +132,18 @@ var EN_US = {
     stealthSmallBaselineHint: (claimed, refMedianN) => ` Note: ${claimed} has a small Stealth reference (~${Math.round(refMedianN)} samples/prompt); run Standard or Deep mode to confirm.`,
     standardSmallBaselineHint: (claimed, refMedianN) => ` Note: ${claimed} has a small reference (~${Math.round(refMedianN)} samples/prompt), which can make the distance reading noisier.`,
     suspiciousSmallBaselineTop1: (claimed, energy, tau, hexJsd, refMedianN, recS2, stage2Plan) => `${claimed} still ranks #1 across the library with matching colors (Hex JSD ${hexJsd.toFixed(3)}), though distance (${energy.toFixed(4)}) slightly exceeds \u03C4 (${tau.toFixed(4)}). Because its reference is small (~${Math.round(refMedianN)} samples/prompt), this is marked borderline instead of mismatch.${formatStage2Suffix("en-US", recS2, stage2Plan)}`,
-    unknownModel: (claimed, top, topScore) => top ? `No reference on file for "${claimed}". Closest match: ${top} (${topScore}/100).` : `No reference on file for "${claimed}". You can save this run as your own reference.`,
-    unknownModelLowNeighbors: (claimed, gate) => `No reference on file for "${claimed}", and ${formatLowNeighborReason("en-US", gate)}.`,
+    unknownModel: (claimed, top, topScore) => {
+      const clean = claimed.trim();
+      if (!clean) {
+        return top ? `Blind 1:N check (no claimed model). Closest reference: ${top} (${topScore}/100).` : "Blind 1:N check (no claimed model), with no close match in the library.";
+      }
+      return top ? `No reference on file for "${clean}". Closest match: ${top} (${topScore}/100).` : `No reference on file for "${clean}". You can save this run as your own reference.`;
+    },
+    unknownModelLowNeighbors: (claimed, gate, isSelfAudit) => {
+      const clean = claimed.trim();
+      const reason = isSelfAudit ? formatSelfAuditLowNeighborReason("en-US", gate) : formatLowNeighborReason("en-US", gate);
+      return clean ? `No reference on file for "${clean}", and ${reason}.` : `${isSelfAudit ? "Blind self-audit" : "Blind 1:N check"} (no claimed model), and ${reason}.`;
+    },
     unknownStealthMissing: (claimed, top, topScore, lowNeighbors, gate) => {
       const reason = formatLowNeighborReason("en-US", gate);
       const capReason = reason.charAt(0).toUpperCase() + reason.slice(1);
@@ -155,7 +171,7 @@ var EN_US = {
     },
     hidden_token_overhead: {
       title: "Extra output tokens detected",
-      detail: (count, pct) => `${count} response(s) (${pct}) billed over 35 output tokens for a short color reply.`
+      detail: (count, pct, minTokens = 35) => `${count} response(s) (${pct}) billed over ${minTokens} output tokens for a short color reply.`
     },
     injected_system_prompt: {
       title: "Hidden system prompt added",
@@ -208,6 +224,18 @@ var EN_US = {
     thinking_signature_size_anomaly: {
       title: "Hidden thinking usage suspected",
       detail: (count, pct, medianKb) => `${count} response(s) (${pct}) reported 0 thinking tokens while returning ~${medianKb} KB of encrypted thinking data.`
+    },
+    leaked_control_tag: {
+      title: "Non-official control tags leaked in reply",
+      detail: (count, pct, tags) => `${count} response(s) (${pct}) leaked internal/proxy control tags (${tags.join(", ")}) directly in raw output, pointing to a reverse-proxy or custom template wrapper.`
+    },
+    impossible_token_arithmetic: {
+      title: "Impossible output token arithmetic",
+      detail: (count, pct, example) => `${count} valid color reply/replies (${pct}) reported fewer visible output tokens than physically required to encode the color (${example}), suggesting local relay usage estimation or billing distortion.`
+    },
+    constant_pegged_output_tokens: {
+      title: "Output tokens pegged to a constant value",
+      detail: (peggedTokens, count, total, distinctOutputs) => `${count}/${total} non-truncated calls billed an identical ${peggedTokens} output tokens across ${distinctOutputs} distinct color replies, pointing to synthetic or fixed-cap usage reporting.`
     }
   },
   ui: {
@@ -258,8 +286,14 @@ var ZH_CN = {
     mismatchUnknown: (claimed) => `\u4E0E ${claimed} \u4E0D\u7B26`,
     mismatchLowNeighbors: (claimed) => `\u4E0E ${claimed} \u4E0D\u7B26\uFF0C\u6307\u7EB9\u5E93\u65E0\u76F8\u8FD1\u6A21\u578B/\u8BE5\u7F51\u5173\u91C7\u7528\u6DF7\u5408\u8DEF\u7531`,
     suspiciousTightUnlisted: (claimed) => `\u4E0E ${claimed} \u5DEE\u5F02\u4E34\u754C\uFF0C\u6307\u7EB9\u5E93\u65E0\u5339\u914D\u57FA\u7EBF\uFF08\u5355\u6A21\u578B\u6536\u655B\u5206\u5E03\uFF09`,
-    unknownModel: (claimed) => `\u672A\u6536\u5F55\u6A21\u578B\uFF1A${claimed}`,
-    unknownModelLowNeighbors: (claimed) => claimed ? `\u672A\u6536\u5F55\u6A21\u578B\uFF1A${claimed}\uFF0C\u6307\u7EB9\u5E93\u65E0\u76F8\u8FD1\u6A21\u578B/\u8BE5\u7F51\u5173\u91C7\u7528\u6DF7\u5408\u8DEF\u7531` : "\u6307\u7EB9\u5E93\u65E0\u76F8\u8FD1\u6A21\u578B/\u8BE5\u7F51\u5173\u91C7\u7528\u6DF7\u5408\u8DEF\u7531",
+    unknownModel: (claimed, top) => claimed.trim() ? `\u672A\u6536\u5F55\u6A21\u578B\uFF1A${claimed}` : top ? `\u5168\u5E93\u76F2\u6D4B\u5B8C\u6210\uFF0C\u6700\u63A5\u8FD1 ${top}` : "\u5168\u5E93\u76F2\u6D4B\u5B8C\u6210",
+    unknownModelLowNeighbors: (claimed, isSelfAudit) => {
+      const clean = claimed.trim();
+      if (isSelfAudit) {
+        return clean ? `\u672A\u6536\u5F55\u6A21\u578B\uFF1A${clean}\uFF0C\u6307\u7EB9\u5E93\u65E0\u9AD8\u7F6E\u4FE1\u5339\u914D\uFF08\u6216\u53D7\u5BBF\u4E3B\u63D0\u793A\u8BCD/\u53C2\u6570\u504F\u79FB\u5F71\u54CD\uFF09` : "\u5168\u5E93\u76F2\u6D4B\u81EA\u68C0\uFF1A\u6307\u7EB9\u5E93\u65E0\u9AD8\u7F6E\u4FE1\u5339\u914D\uFF08\u672A\u6536\u5F55\u6A21\u578B\u6216\u53D7\u5BBF\u4E3B\u63D0\u793A\u8BCD/\u53C2\u6570\u504F\u79FB\u5F71\u54CD\uFF09";
+      }
+      return clean ? `\u672A\u6536\u5F55\u6A21\u578B\uFF1A${clean}\uFF0C\u6307\u7EB9\u5E93\u65E0\u76F8\u8FD1\u6A21\u578B/\u8BE5\u7F51\u5173\u91C7\u7528\u6DF7\u5408\u8DEF\u7531` : "\u5168\u5E93\u76F2\u6D4B\uFF1A\u6307\u7EB9\u5E93\u65E0\u76F8\u8FD1\u6A21\u578B/\u8BE5\u7F51\u5173\u91C7\u7528\u6DF7\u5408\u8DEF\u7531";
+    },
     unknownStealthMissing: (claimed) => `${claimed} \u7F3A\u5C11\u9690\u853D\u63A2\u9488\u57FA\u7EBF`,
     insufficientReference: (claimed) => `\u53C2\u8003\u6837\u672C\u4E0D\u8DB3\uFF0C\u65E0\u6CD5\u6838\u9A8C\uFF1A${claimed}`,
     insufficientData: () => "\u6709\u6548\u989C\u8272\u6837\u672C\u4E0D\u8DB3\uFF0C\u65E0\u6CD5\u5B8C\u6210\u6821\u9A8C"
@@ -281,8 +315,18 @@ var ZH_CN = {
     stealthSmallBaselineHint: (claimed, refMedianN) => ` \u6CE8\uFF1A${claimed} \u7684\u4F2A\u88C5\u53C2\u8003\u6837\u672C\u8F83\u5C11\uFF08\u6BCF\u9898\u7EA6 ${Math.round(refMedianN)} \u6B21\uFF09\uFF0C\u5EFA\u8BAE\u8865\u8DD1\u6807\u51C6\u6216\u6DF1\u5EA6\u6A21\u5F0F\u786E\u8BA4\u3002`,
     standardSmallBaselineHint: (claimed, refMedianN) => ` \u6CE8\uFF1A${claimed} \u7684\u53C2\u8003\u6837\u672C\u504F\u5C11\uFF08\u6BCF\u9898\u7EA6 ${Math.round(refMedianN)} \u6B21\uFF09\uFF0C\u7ED3\u679C\u6CE2\u52A8\u53EF\u80FD\u504F\u5927\u3002`,
     suspiciousSmallBaselineTop1: (claimed, energy, tau, hexJsd, refMedianN, recS2, stage2Plan) => `${claimed} \u5728\u5168\u5E93\u4ECD\u6392\u7B2C 1 \u4E14\u989C\u8272\u9AD8\u5EA6\u543B\u5408\uFF08Hex JSD ${hexJsd.toFixed(3)}\uFF09\uFF0C\u4EC5\u80FD\u91CF\u8DDD\u79BB\uFF08${energy.toFixed(4)}\uFF09\u7565\u8D85\u9608\u503C \u03C4\uFF08${tau.toFixed(4)}\uFF09\u3002\u56E0\u8BE5\u6A21\u578B\u53C2\u8003\u6837\u672C\u504F\u5C11\uFF08\u6BCF\u9898\u7EA6 ${Math.round(refMedianN)} \u6B21\uFF09\uFF0C\u6682\u6309\u4E34\u754C\u5904\u7406\u800C\u975E\u76F4\u63A5\u5224\u4E0D\u7B26\u3002${formatStage2Suffix("zh-CN", recS2, stage2Plan)}`,
-    unknownModel: (claimed, top, topScore) => top ? `\u6A21\u578B\u5E93\u6682\u65E0 "${claimed}" \u7684\u53C2\u8003\u6837\u672C\uFF0C\u6700\u63A5\u8FD1 ${top}\uFF08${topScore}/100\uFF09\u3002` : `\u6A21\u578B\u5E93\u6682\u65E0 "${claimed}" \u7684\u53C2\u8003\u6837\u672C\uFF0C\u53EF\u4FDD\u5B58\u4E3A\u6211\u7684\u6837\u672C\u3002`,
-    unknownModelLowNeighbors: (claimed, gate) => `\u6A21\u578B\u5E93\u6682\u65E0 "${claimed}" \u7684\u53C2\u8003\u6837\u672C\uFF0C\u4E14${formatLowNeighborReason("zh-CN", gate)}\u3002`,
+    unknownModel: (claimed, top, topScore) => {
+      const clean = claimed.trim();
+      if (!clean) {
+        return top ? `\u672A\u6307\u5B9A\u6807\u79F0\u6A21\u578B\uFF08\u5168\u5E93\u76F2\u6D4B 1:N\uFF09\uFF0C\u6700\u63A5\u8FD1\u53C2\u8003\u6837\u672C ${top}\uFF08${topScore}/100\uFF09\u3002` : "\u672A\u6307\u5B9A\u6807\u79F0\u6A21\u578B\uFF08\u5168\u5E93\u76F2\u6D4B 1:N\uFF09\uFF0C\u6A21\u578B\u5E93\u4E2D\u6682\u65E0\u63A5\u8FD1\u7684\u53C2\u8003\u6837\u672C\u3002";
+      }
+      return top ? `\u6A21\u578B\u5E93\u6682\u65E0 "${clean}" \u7684\u53C2\u8003\u6837\u672C\uFF0C\u6700\u63A5\u8FD1 ${top}\uFF08${topScore}/100\uFF09\u3002` : `\u6A21\u578B\u5E93\u6682\u65E0 "${clean}" \u7684\u53C2\u8003\u6837\u672C\uFF0C\u53EF\u4FDD\u5B58\u4E3A\u6211\u7684\u6837\u672C\u3002`;
+    },
+    unknownModelLowNeighbors: (claimed, gate, isSelfAudit) => {
+      const clean = claimed.trim();
+      const reason = isSelfAudit ? formatSelfAuditLowNeighborReason("zh-CN", gate) : formatLowNeighborReason("zh-CN", gate);
+      return clean ? `\u6A21\u578B\u5E93\u6682\u65E0 "${clean}" \u7684\u53C2\u8003\u6837\u672C\uFF0C\u4E14${reason}\u3002` : `${isSelfAudit ? "\u672A\u6307\u5B9A\u6807\u79F0\u6A21\u578B\uFF08\u5168\u5E93\u76F2\u6D4B\u81EA\u68C0\uFF09" : "\u672A\u6307\u5B9A\u6807\u79F0\u6A21\u578B\uFF08\u5168\u5E93\u76F2\u6D4B 1:N\uFF09"}\uFF0C\u4E14${reason}\u3002`;
+    },
     unknownStealthMissing: (claimed, top, topScore, lowNeighbors, gate) => `"${claimed}" \u6682\u65E0\u4F2A\u88C5\u6A21\u5F0F\u53C2\u8003\u6837\u672C\uFF0C\u8BF7\u6539\u7528\u5FEB\u901F\u3001\u6807\u51C6\u6216\u6DF1\u5EA6\u6A21\u5F0F\u68C0\u6D4B\u3002${lowNeighbors ? `${formatLowNeighborReason("zh-CN", gate)}\u3002` : top ? `\u6700\u63A5\u8FD1\u7684\u4F2A\u88C5\u6A21\u578B\uFF1A${top}\uFF08${topScore}/100\uFF09\u3002` : ""}`,
     insufficientReference: (claimed, shared, qualified, minRequired, isCustom) => `\u53C2\u8003\u4FA7\uFF08${claimed}\uFF09\u4EC5\u5339\u914D\u5230 ${shared} \u7EC4\u5171\u540C\u9898\u76EE\u3001\u5176\u4E2D ${qualified} \u7EC4\u53CC\u65B9\u5747\u8FBE\u5230\u91CD\u590D\u6570\u8981\u6C42\uFF08\u81F3\u5C11\u9700 ${minRequired} \u7EC4\uFF09\u3002${isCustom ? "\u53C2\u8003\u6837\u672C\u592A\u5C11\uFF0C\u8BF7\u8865\u5F55\u57FA\u7EBF\u540E\u518D\u6838\u9A8C\u3002" : "\u53C2\u8003\u6837\u672C\u592A\u5C11\uFF0C\u6682\u65F6\u65E0\u6CD5\u53EF\u9760\u6838\u9A8C\u3002"}`,
     insufficientData: (validCells, detail) => detail && detail.plannedCalls > 0 ? `\u8BA1\u5212 ${detail.plannedCalls} \u6B21\u4E2D\u4EC5 ${detail.validResponses} \u6B21\u53D6\u5F97\u6709\u6548\u989C\u8272\uFF08\u6210\u529F\u54CD\u5E94 ${detail.completedResponses} \u6B21${detail.failedCalls > 0 ? `\uFF0C\u5931\u8D25 ${detail.failedCalls} \u6B21` : ""}\uFF0C\u8FBE\u5230\u6240\u9700\u91CD\u590D\u6570\u7684\u9898\u76EE ${detail.qualifiedCells} \u7EC4\uFF09\uFF0C\u65E0\u6CD5\u6838\u9A8C\u3002` : `\u4EC5\u6536\u96C6\u5230 ${validCells} \u7EC4\u6709\u6548\u56DE\u7B54\uFF0C\u81F3\u5C11\u9700\u8981 2 \u7EC4\u624D\u80FD\u6BD4\u5BF9\u3002`
@@ -306,7 +350,7 @@ var ZH_CN = {
     },
     hidden_token_overhead: {
       title: "\u8F93\u51FA Token \u504F\u9AD8",
-      detail: (count, pct) => `\u5171 ${count} \u6761\u7B80\u77ED\u8272\u5F69\u56DE\u7B54\uFF08${pct}\uFF09\u6D88\u8017\u4E86\u8D85\u8FC7 35 \u4E2A\u8F93\u51FA Token\u3002`
+      detail: (count, pct, minTokens = 35) => `\u5171 ${count} \u6761\u7B80\u77ED\u8272\u5F69\u56DE\u7B54\uFF08${pct}\uFF09\u6D88\u8017\u4E86\u8D85\u8FC7 ${minTokens} \u4E2A\u8F93\u51FA Token\u3002`
     },
     injected_system_prompt: {
       title: "\u63A5\u53E3\u6084\u6084\u52A0\u4E86\u7CFB\u7EDF\u63D0\u793A\u8BCD",
@@ -359,6 +403,18 @@ var ZH_CN = {
     thinking_signature_size_anomaly: {
       title: "\u5B58\u5728\u672A\u663E\u793A\u7684\u601D\u8003\u6D88\u8017",
       detail: (count, pct, medianKb) => `\u5171 ${count} \u6761\u56DE\u7B54\uFF08${pct}\uFF09\u8D26\u5355\u672A\u663E\u793A\u601D\u8003 Token\uFF0C\u5374\u8FD4\u56DE\u4E86\u7EA6 ${medianKb} KB \u7684\u52A0\u5BC6\u601D\u8003\u5185\u5BB9\u3002`
+    },
+    leaked_control_tag: {
+      title: "\u6B63\u6587\u6F0F\u51FA\u975E\u5B98\u65B9\u63A7\u5236\u6807\u7B7E",
+      detail: (count, pct, tags) => `\u5171 ${count} \u6761\u56DE\u7B54\uFF08${pct}\uFF09\u7684\u6B63\u6587\u76F4\u63A5\u51FA\u73B0\u975E\u5B98\u65B9\u63A7\u5236\u6807\u7B7E\uFF08${tags.join("\u3001")}\uFF09\uFF0C\u9AD8\u5EA6\u6307\u5411\u9006\u5411\u6865\u63A5\u6216\u81EA\u5B9A\u4E49\u6A21\u677F\u4E2D\u8F6C\u5C42\u3002`
+    },
+    impossible_token_arithmetic: {
+      title: "Token \u8BA1\u8D39\u7B97\u672F\u5F02\u5E38",
+      detail: (count, pct, example) => `\u5171 ${count} \u6761\u6709\u6548\u8272\u503C\u56DE\u7B54\uFF08${pct}\uFF09\u6263\u9664\u601D\u8003\u540E\u5269\u4F59\u53EF\u89C1\u8F93\u51FA Token \u4F4E\u4E8E\u7F16\u7801\u8BE5\u8272\u503C\u7684\u7269\u7406\u4E0B\u9650\uFF08\u5982 ${example}\uFF09\uFF0C\u7591\u4F3C\u4E2D\u8F6C\u672C\u5730\u4F30\u7B97\u6216\u8D26\u5355\u5931\u771F\u3002`
+    },
+    constant_pegged_output_tokens: {
+      title: "\u8F93\u51FA Token \u6052\u5B9A\u9501\u6B7B",
+      detail: (peggedTokens, count, total, distinctOutputs) => `\u5171 ${count}/${total} \u6761\u672A\u622A\u65AD\u56DE\u7B54\u5728\u4EA7\u51FA ${distinctOutputs} \u79CD\u4E0D\u540C\u8272\u503C\u6587\u672C\u65F6\uFF0C\u5374\u4E00\u5F8B\u4E0A\u62A5\u6052\u5B9A\u7684 ${peggedTokens} \u4E2A\u8F93\u51FA Token\uFF0C\u7591\u4F3C\u4E2D\u8F6C\u4F2A\u9020\u6216\u6309\u4E0A\u9650\u56FA\u5B9A\u8BA1\u8D39\u3002`
     }
   },
   ui: {
@@ -406,6 +462,16 @@ function formatLowNeighborReason(locale, gate) {
     return locale === "zh-CN" ? `Top-10 \u6700\u8FD1\u90BB\u5F97\u5206\u5747\u4F4E\u4E8E ${cutoff}\uFF0C\u4F46\u6837\u672C\u5185\u5206\u5E03\u6536\u655B\uFF08\u0394=${gate.excessDispersion.toFixed(3)}\uFF0C\u975E\u8272\u5F69\u6DF7\u6D41\uFF09\uFF1A\u7591\u4F3C\u672A\u6536\u5F55\u6A21\u578B\u6216\u53D7\u63D0\u793A\u8BCD\u6539\u5199\u504F\u79FB` : `all Top-10 nearest neighbors scored below ${cutoff} with tight within-cell dispersion (\u0394=${gate.excessDispersion.toFixed(3)}, non-mixed palette): likely an unlisted model or prompt-mutated baseline`;
   }
   return locale === "zh-CN" ? `Top-10 \u6700\u8FD1\u90BB\u5F97\u5206\u5747\u4F4E\u4E8E ${cutoff}\uFF1A${LOW_NEIGHBOR_COPY_ZH}` : `all Top-10 nearest neighbors scored below ${cutoff}: ${LOW_NEIGHBOR_COPY_EN}`;
+}
+function formatSelfAuditLowNeighborReason(locale, gate) {
+  if (gate && gate.reason === "excess_dispersion" && gate.excessDispersion !== null) {
+    return locale === "zh-CN" ? `\u6837\u672C\u5185\u8D85\u6563\u5EA6\u504F\u9AD8\uFF08\u0394=${gate.excessDispersion.toFixed(3)} > ${ABG_CORE_MAX_EXCESS_DISPERSION.toFixed(3)}\uFF09\uFF0C\u53EF\u80FD\u7531\u5BBF\u4E3B\u9ED8\u8BA4\u91C7\u6837\u6E29\u5EA6\u3001\u957F\u7CFB\u7EDF\u63D0\u793A\u8BCD\u5E72\u6270\u6216\u6A21\u578B\u4E0D\u5728\u5E93\u5185\u6240\u81F4` : `within-cell excess dispersion is elevated (\u0394=${gate.excessDispersion.toFixed(3)} > ${ABG_CORE_MAX_EXCESS_DISPERSION.toFixed(3)}), which can reflect host temperature defaults, system-prompt shift, or an unlisted model`;
+  }
+  const cutoff = gate?.modeCutoff ?? LOW_NEIGHBOR_SCORE_CUTOFF;
+  if (gate && !gate.passed && gate.excessDispersion !== null && gate.excessDispersion <= 0.02) {
+    return locale === "zh-CN" ? `Top-10 \u6700\u8FD1\u90BB\u5F97\u5206\u5747\u4F4E\u4E8E ${cutoff}\uFF0C\u4F46\u56DE\u7B54\u5206\u5E03\u7A33\u5B9A\u6536\u655B\uFF08\u0394=${gate.excessDispersion.toFixed(3)}\uFF09\uFF0C\u53EF\u80FD\u4E3A\u672A\u6536\u5F55\u6A21\u578B\u6216\u53D7\u5BBF\u4E3B\u7CFB\u7EDF\u63D0\u793A\u8BCD\u504F\u79FB\u5F71\u54CD` : `all Top-10 nearest neighbors scored below ${cutoff} with tight within-cell dispersion (\u0394=${gate.excessDispersion.toFixed(3)}), pointing to an unlisted model or host system-prompt shift`;
+  }
+  return locale === "zh-CN" ? `Top-10 \u6700\u8FD1\u90BB\u5F97\u5206\u5747\u4F4E\u4E8E ${cutoff}\uFF0C\u53EF\u80FD\u662F\u672A\u6536\u5F55\u6A21\u578B\u6216\u53D7\u5BBF\u4E3B\u63D0\u793A\u8BCD\u4E0E\u91C7\u6837\u53C2\u6570\u504F\u79FB\u5F71\u54CD` : `all Top-10 nearest neighbors scored below ${cutoff}, which may reflect an unlisted model or host harness prompt/sampling shift`;
 }
 
 // skills/modelprism/src/core/parser.ts
@@ -624,31 +690,35 @@ function parseColorResponse(rawText, expectedFormat, explicitReasoning = "") {
   } else if (expectedFormat === "rgb_triplet") {
     const rawStrip = visible.trim();
     const strictTok = RGB_STRICT_3_RE.test(rawStrip);
-    let cleaned = rstripChars(stripChars(rawStrip, "`'\""), ".").trim();
-    if (cleaned.startsWith("(") && cleaned.endsWith(")") || cleaned.startsWith("[") && cleaned.endsWith("]")) {
-      cleaned = cleaned.slice(1, -1).trim();
-    }
-    const m = RGB_STRICT_3_RE.exec(cleaned);
-    if (m) {
+    const tryParseTriplet = (candidate, isStrictWhole) => {
+      let cleaned = rstripChars(stripChars(candidate.trim(), "`'\""), ".").trim();
+      const rgbFunc = /^rgba?\(([\s\S]+)\)$/i.exec(cleaned);
+      if (rgbFunc) cleaned = rgbFunc[1].trim();
+      if (cleaned.startsWith("(") && cleaned.endsWith(")") || cleaned.startsWith("[") && cleaned.endsWith("]")) {
+        cleaned = cleaned.slice(1, -1).trim();
+      }
+      const m = RGB_STRICT_3_RE.exec(cleaned);
+      if (!m) return null;
       const r = parseInt(m[1], 10);
       const sep1 = m[2];
       const g = parseInt(m[3], 10);
       const sep2 = m[4];
       const b = parseInt(m[5], 10);
-      if (r >= 0 && r <= 255 && g >= 0 && g <= 255 && b >= 0 && b <= 255) {
-        return {
-          ...base,
-          status: "valid",
-          rgb: [r, g, b],
-          voxel_bin_8: `${Math.floor(r / 32)}_${Math.floor(g / 32)}_${Math.floor(b / 32)}`,
-          canonical_hex: `#${r.toString(16).padStart(2, "0").toUpperCase()}${g.toString(16).padStart(2, "0").toUpperCase()}${b.toString(16).padStart(2, "0").toUpperCase()}`,
-          syntax: {
-            space_after_comma: sep1.includes(" ") || sep2.includes(" "),
-            strict_single_token_format: strictTok
-          }
-        };
-      }
-    }
+      if (r < 0 || r > 255 || g < 0 || g > 255 || b < 0 || b > 255) return null;
+      return {
+        ...base,
+        status: "valid",
+        rgb: [r, g, b],
+        voxel_bin_8: `${Math.floor(r / 32)}_${Math.floor(g / 32)}_${Math.floor(b / 32)}`,
+        canonical_hex: `#${r.toString(16).padStart(2, "0").toUpperCase()}${g.toString(16).padStart(2, "0").toUpperCase()}${b.toString(16).padStart(2, "0").toUpperCase()}`,
+        syntax: {
+          space_after_comma: sep1.includes(" ") || sep2.includes(" "),
+          strict_single_token_format: isStrictWhole
+        }
+      };
+    };
+    const direct = tryParseTriplet(rawStrip, strictTok);
+    if (direct) return direct;
   }
   if (REFUSAL_RE.test(visible)) {
     base.status = "refusal";
@@ -660,6 +730,12 @@ function parseColorResponse(rawText, expectedFormat, explicitReasoning = "") {
 function normalizeModelToken(name) {
   return name.trim().toLowerCase().replace(/^@cf\/[^/]+\//, "").replace(/^(gw|or|s3|cf)-/, "");
 }
+function normalizeVersionToken(name) {
+  const short = name.trim().toLowerCase().replace(/^@cf\/[^/]+\//, "");
+  const tail = short.includes("/") ? short.split("/").pop() : short;
+  const noPrefix = tail.replace(/^(gw|or|s3|cf)-/, "");
+  return noPrefix.replace(/(\d)[_-](\d)/g, "$1.$2").replace(/(\d)[_-](\d)/g, "$1.$2");
+}
 var KNOWN_API_MODEL_ALIASES = {
   "deepseek-chat": "deepseek/deepseek-v3.2"
 };
@@ -669,14 +745,14 @@ function matchReferenceModel(models, query) {
   for (const m of models) {
     if (m.id.toLowerCase() === q) return { model: m, source: "exact" };
   }
-  for (const m of models) {
-    const hit = m.aliases?.find((a) => a.toLowerCase() === q);
-    if (hit) return { model: m, source: "alias", matchedAlias: hit };
-  }
   const mappedCanonical = KNOWN_API_MODEL_ALIASES[q];
   if (mappedCanonical) {
     const found = models.find((m) => m.id.toLowerCase() === mappedCanonical);
     if (found) return { model: found, source: "alias", matchedAlias: query.trim() };
+  }
+  for (const m of models) {
+    const hit = m.aliases?.find((a) => a.toLowerCase() === q);
+    if (hit) return { model: m, source: "alias", matchedAlias: hit };
   }
   const qShort = q.includes("/") ? q.split("/").pop() : q;
   const qNorm = normalizeModelToken(q);
@@ -685,6 +761,16 @@ function matchReferenceModel(models, query) {
     if (idShort === qShort || normalizeModelToken(m.id) === qNorm) return { model: m, source: "normalized" };
     const hit = m.aliases?.find((a) => normalizeModelToken(a) === qNorm);
     if (hit) return { model: m, source: "normalized", matchedAlias: hit };
+  }
+  const qVer = normalizeVersionToken(q);
+  if (qVer) {
+    for (const m of models) {
+      if (normalizeVersionToken(m.id) === qVer) {
+        return { model: m, source: "normalized", matchedAlias: query.trim() };
+      }
+      const hit = m.aliases?.find((a) => normalizeVersionToken(a) === qVer);
+      if (hit) return { model: m, source: "normalized", matchedAlias: hit };
+    }
   }
   return null;
 }
@@ -1200,9 +1286,10 @@ function computeAggregateDistance(cellsA, cellsB, options) {
   if (shared.length === 0) return null;
   const cellResults = shared.map((ck) => computeCellDistance(cellsA[ck], cellsB[ck], options));
   const avg = (getter) => cellResults.reduce((acc, r) => acc + getter(r), 0) / cellResults.length;
+  const minRequiredForU = cellResults.length < 3 ? cellResults.length : Math.max(2, Math.ceil(cellResults.length * 0.6));
   const avgNullable = (getter) => {
     const vals = cellResults.map(getter).filter((v) => v !== null);
-    if (vals.length !== cellResults.length || vals.length === 0) return null;
+    if (vals.length < minRequiredForU || vals.length === 0) return null;
     return vals.reduce((acc, v) => acc + v, 0) / vals.length;
   };
   return {
@@ -1400,6 +1487,13 @@ function isPingPongStub(s) {
   return false;
 }
 var CANONICAL_ANTHROPIC_MSG01_RE = /^msg_01[1-9A-HJ-NP-Za-km-z]{22}$/;
+var LEAKED_CONTROL_TAG_RE = /(<\/?(?:thinking_mode|max_thinking_length|antThinking|system|tool_call|function_calls)[^>]*>|<\|[a-z0-9_]+\|>|\[\/?INST\])/i;
+var TRUNCATED_FINISH_REASONS = /* @__PURE__ */ new Set([
+  "length",
+  "max_tokens",
+  "max_output_tokens",
+  "incomplete"
+]);
 function detectQueryAnomalies(samples, options = {}) {
   const locale = options.locale ?? "en-US";
   const dict = getDictionary(locale);
@@ -1451,28 +1545,163 @@ function detectQueryAnomalies(samples, options = {}) {
       });
     }
   }
+  let hasConstantPeggedOutput = false;
+  const nonTruncOutSamples = samples.filter((s) => {
+    if (isPingPongStub(s)) return false;
+    const outTok = s.usage?.output_tokens;
+    if (typeof outTok !== "number" || !Number.isFinite(outTok) || outTok <= 0) return false;
+    const fr = (s.finish_reason ?? "").trim().toLowerCase();
+    return !TRUNCATED_FINISH_REASONS.has(fr);
+  });
+  if (nonTruncOutSamples.length >= 12) {
+    const outCounts = /* @__PURE__ */ new Map();
+    for (const s of nonTruncOutSamples) {
+      const v = Math.round(s.usage.output_tokens);
+      outCounts.set(v, (outCounts.get(v) ?? 0) + 1);
+    }
+    const [topVal, topCount] = Array.from(outCounts.entries()).sort((a, b) => b[1] - a[1])[0];
+    const peggedShare = topCount / nonTruncOutSamples.length;
+    if (topVal >= 32 && peggedShare >= 0.9) {
+      const peggedSamples = nonTruncOutSamples.filter(
+        (s) => Math.round(s.usage.output_tokens) === topVal
+      );
+      const distinctRaws = new Set(
+        peggedSamples.map((s) => (s.raw_text ?? "").trim()).filter((txt) => txt.length > 0)
+      );
+      const explainedByReasoning = peggedSamples.filter(
+        (s) => typeof s.usage?.reasoning_tokens === "number" && s.usage.reasoning_tokens > 0
+      ).length;
+      if (distinctRaws.size >= 4 && explainedByReasoning / peggedSamples.length < 0.5) {
+        hasConstantPeggedOutput = true;
+        anomalies.push({
+          code: "constant_pegged_output_tokens",
+          severity: "warning",
+          title: dict.anomalies.constant_pegged_output_tokens.title,
+          detail: dict.anomalies.constant_pegged_output_tokens.detail(
+            topVal,
+            topCount,
+            nonTruncOutSamples.length,
+            distinctRaws.size
+          ),
+          count: topCount,
+          share: peggedShare
+        });
+      }
+    }
+  }
   const isEncryptedReasoningClaim = Boolean(
-    options.claimedModel && /(?:^|\/|-)(o1|o3|o4|r1|qwq|reason|thinking)(?:$|-|\b)|-pro(?:$|-)/i.test(options.claimedModel)
+    options.claimedModel && /(?:^|\/|-)(o1|o3|o4|r1|qwq|reason|thinking)(?:$|-|\b)|-pro(?:$|-)|claude-(?:opus|sonnet|fable)-(?:4[._-][6-9]|[5-9])|gemini-(?:2[._-]5|[3-9])|gpt-[5-9]/i.test(
+      options.claimedModel
+    )
   );
   const stdSamples = samples.filter(
-    (s) => s.condition !== "implicit_ui" && !s.task_id.startsWith("imp_")
+    (s) => s.condition !== "implicit_ui" && !String(s.task_id ?? "").startsWith("imp_")
   );
-  if (stdSamples.length > 0 && (!isEncryptedReasoningClaim || options.includeReasoningTraces)) {
-    const highOverheadCount = stdSamples.filter(
+  const stealthSamples = samples.filter(
+    (s) => s.condition === "implicit_ui" || String(s.task_id ?? "").startsWith("imp_")
+  );
+  if (!hasConstantPeggedOutput && (!isEncryptedReasoningClaim || options.includeReasoningTraces)) {
+    const stdHighOverhead = stdSamples.filter(
       (s) => (s.usage?.output_tokens ?? 0) > 35 && !s.parsed?.has_reasoning_trace && !s.explicit_reasoning && !s.anthropic_telemetry?.has_thinking_block && (s.usage?.reasoning_tokens ?? 0) === 0
     ).length;
-    if (highOverheadCount > 0) {
-      const share = highOverheadCount / stdSamples.length;
+    const stdMinRequired = Math.max(3, Math.ceil(stdSamples.length * 0.1));
+    if (stdSamples.length > 0 && stdHighOverhead >= stdMinRequired) {
+      const share = stdHighOverhead / stdSamples.length;
       const pct = `${(share * 100).toFixed(1)}%`;
       anomalies.push({
         code: "hidden_token_overhead",
         severity: "warning",
         title: dict.anomalies.hidden_token_overhead.title,
-        detail: dict.anomalies.hidden_token_overhead.detail(highOverheadCount, pct),
-        count: highOverheadCount,
+        detail: dict.anomalies.hidden_token_overhead.detail(stdHighOverhead, pct, 35),
+        count: stdHighOverhead,
         share
       });
+    } else if (stealthSamples.length >= 6) {
+      const stealthHighOverhead = stealthSamples.filter((s) => {
+        const rawLen = (s.raw_text ?? "").trim().length;
+        return rawLen > 0 && rawLen <= 45 && (s.usage?.output_tokens ?? 0) > 80 && !s.parsed?.has_reasoning_trace && !s.explicit_reasoning && !s.anthropic_telemetry?.has_thinking_block && (s.usage?.reasoning_tokens ?? 0) === 0;
+      }).length;
+      const stealthMinRequired = Math.max(3, Math.ceil(stealthSamples.length * 0.15));
+      if (stealthHighOverhead >= stealthMinRequired) {
+        const share = stealthHighOverhead / stealthSamples.length;
+        const pct = `${(share * 100).toFixed(1)}%`;
+        anomalies.push({
+          code: "hidden_token_overhead",
+          severity: "warning",
+          title: dict.anomalies.hidden_token_overhead.title,
+          detail: dict.anomalies.hidden_token_overhead.detail(stealthHighOverhead, pct, 80),
+          count: stealthHighOverhead,
+          share
+        });
+      }
     }
+  }
+  const leakedTagHits = [];
+  let leakedTagSampleCount = 0;
+  for (const s of samples) {
+    const raw = (s.raw_text ?? "").trim();
+    if (!raw) continue;
+    const m = LEAKED_CONTROL_TAG_RE.exec(raw);
+    if (m) {
+      leakedTagSampleCount++;
+      if (!leakedTagHits.includes(m[0]) && leakedTagHits.length < 3) {
+        leakedTagHits.push(m[0]);
+      }
+    }
+  }
+  if (leakedTagSampleCount > 0) {
+    const share = leakedTagSampleCount / samples.length;
+    const pct = `${(share * 100).toFixed(1)}%`;
+    anomalies.push({
+      code: "leaked_control_tag",
+      severity: "critical",
+      title: dict.anomalies.leaked_control_tag.title,
+      detail: dict.anomalies.leaked_control_tag.detail(leakedTagSampleCount, pct, leakedTagHits),
+      count: leakedTagSampleCount,
+      share
+    });
+  }
+  const runHasSeparateReasoningBilling = samples.some(
+    (s) => typeof s.usage?.output_tokens === "number" && typeof s.usage?.reasoning_tokens === "number" && Number.isFinite(s.usage.output_tokens) && Number.isFinite(s.usage.reasoning_tokens) && s.usage.reasoning_tokens > 0 && s.usage.output_tokens < s.usage.reasoning_tokens
+  );
+  let impossibleArithCount = 0;
+  let impossibleArithExample = "";
+  for (const s of samples) {
+    if (s.parsed?.status !== "valid") continue;
+    const outTok = s.usage?.output_tokens;
+    if (typeof outTok !== "number" || !Number.isFinite(outTok) || outTok <= 0) continue;
+    const reaTok = s.usage?.reasoning_tokens;
+    const hasPosReasoning = typeof reaTok === "number" && Number.isFinite(reaTok) && reaTok > 0;
+    if (hasPosReasoning && (runHasSeparateReasoningBilling || outTok <= reaTok)) {
+      continue;
+    }
+    const visDiff = hasPosReasoning ? outTok - reaTok : outTok;
+    const raw = (s.raw_text ?? "").trim();
+    const isBareHex = s.format === "hex" && /^#[0-9a-fA-F]{6}$/.test(raw);
+    const isBareRgb = s.format === "rgb_triplet" && /^\d{1,3},\s*\d{1,3},\s*\d{1,3}$/.test(raw);
+    const impossible = isBareHex && visDiff <= 1 || isBareRgb && visDiff <= 2;
+    if (impossible) {
+      impossibleArithCount++;
+      if (!impossibleArithExample) {
+        impossibleArithExample = hasPosReasoning ? `${raw}: out=${outTok}, rea=${reaTok}, vis=${visDiff}` : `${raw}: out=${outTok}`;
+      }
+    }
+  }
+  if (impossibleArithCount >= 2) {
+    const share = impossibleArithCount / samples.length;
+    const pct = `${(share * 100).toFixed(1)}%`;
+    anomalies.push({
+      code: "impossible_token_arithmetic",
+      severity: "info",
+      title: dict.anomalies.impossible_token_arithmetic.title,
+      detail: dict.anomalies.impossible_token_arithmetic.detail(
+        impossibleArithCount,
+        pct,
+        impossibleArithExample
+      ),
+      count: impossibleArithCount,
+      share
+    });
   }
   const modelHint = [
     options.claimedModel ?? "",
@@ -1480,11 +1709,12 @@ function detectQueryAnomalies(samples, options = {}) {
   ].join(" ");
   const isMultiAgentModel = /multi-agent/i.test(modelHint);
   const hasElevatedNativeInput = /(?:^|[\/-])pro(?:$|-)|grok-4\.[5-9]/i.test(modelHint);
+  const hasModerateNativeInput = /grok-4\.[2-4]|minimax|midm/i.test(modelHint);
   const withInput = samples.filter(
     (s) => !isPingPongStub(s) && typeof s.usage?.input_tokens === "number" && Number.isFinite(s.usage.input_tokens) && s.usage.input_tokens > 0
   );
   if (!isMultiAgentModel && withInput.length >= 4) {
-    const injectCutoff = hasElevatedNativeInput ? 2400 : 240;
+    const injectCutoff = hasElevatedNativeInput ? 2400 : hasModerateNativeInput ? 400 : 300;
     const injectedSamples = withInput.filter((s) => (s.usage?.input_tokens ?? 0) >= injectCutoff);
     if (injectedSamples.length >= Math.max(2, Math.ceil(withInput.length * 0.1))) {
       const medInjected = Math.round(median(injectedSamples.map((s) => s.usage.input_tokens)) ?? 0);
@@ -1556,17 +1786,17 @@ function detectQueryAnomalies(samples, options = {}) {
       const minTok = Math.min(...b.toks);
       const maxTok = Math.max(...b.toks);
       const spread = maxTok - minTok;
-      if (spread >= 2) {
+      if (spread >= 16 && minTok > 0 && spread / minTok >= 0.18) {
         driftingCells.push({ displayKey: b.displayKey, minTok, maxTok, spread });
       }
     }
     driftingCells.sort((a, b) => b.spread - a.spread || a.displayKey.localeCompare(b.displayKey));
     const maxSpread = driftingCells[0]?.spread ?? 0;
-    if (driftingCells.length >= 2 && maxSpread >= 4 || maxSpread >= 8) {
+    if (driftingCells.length >= 2 && maxSpread >= 25 || maxSpread >= 48) {
       const examples = driftingCells.slice(0, 3).map((c) => `${c.displayKey}: ${c.minTok}~${c.maxTok}`);
       anomalies.push({
         code: "input_token_variance",
-        severity: "warning",
+        severity: maxSpread >= 80 ? "warning" : "info",
         title: dict.anomalies.input_token_variance.title,
         detail: dict.anomalies.input_token_variance.detail(
           driftingCells.length,
@@ -1736,7 +1966,7 @@ function detectQueryAnomalies(samples, options = {}) {
     });
   }
   const coreEnergy = options.aggMetrics?.u_reg_clipped != null ? options.aggMetrics.u_reg_clipped : options.aggMetrics?.energy_reg;
-  if (options.aggMetrics && coreEnergy != null && options.tauMid != null && coreEnergy <= options.tauMid && options.aggMetrics.hex_jsd >= 0.35) {
+  if (options.aggMetrics && coreEnergy != null && options.tauMid != null && coreEnergy <= options.tauMid && options.aggMetrics.hex_jsd >= 0.55) {
     anomalies.push({
       code: "cross_gateway_surface_drift",
       severity: "info",
@@ -2365,7 +2595,7 @@ function assertSafeEndpointUrl(rawUrl, options = {}) {
   if (BLOCKED_METADATA_HOSTS.has(host)) {
     throw new Error(`Blocked unsafe or cloud-metadata endpoint host "${host}"`);
   }
-  if (host.startsWith("fd00:ec2:")) {
+  if (host.startsWith("fd00:ec2:") || /^(?:0*64:0*ff9b:(?:0*1:|0*:|:))/i.test(host)) {
     throw new Error(`Blocked unsafe IPv6 endpoint host "${host}"`);
   }
   const octets = extractIpv4OctetsFromHost(host);
@@ -3008,7 +3238,11 @@ ${userPrompt}` : userPrompt;
   }
   const tempSent = typeof payload.temperature === "number" ? payload.temperature : null;
   const timeoutController = new AbortController();
-  const timeoutHandle = setTimeout(() => timeoutController.abort(), timeoutMs);
+  let timedOut = false;
+  const timeoutHandle = setTimeout(() => {
+    timedOut = true;
+    timeoutController.abort();
+  }, timeoutMs);
   const onOuterAbort = () => timeoutController.abort();
   if (outerSignal) {
     if (outerSignal.aborted) {
@@ -3077,7 +3311,7 @@ ${userPrompt}` : userPrompt;
       }
       rawBody = relayParsed.body;
     } else {
-      if (protocol === "anthropic-messages" && typeof window !== "undefined") {
+      if (protocol === "anthropic-messages") {
         headers["anthropic-dangerous-direct-browser-access"] = "true";
       }
       const directInit = {
@@ -3123,6 +3357,11 @@ ${userPrompt}` : userPrompt;
   } catch (err) {
     if (outerSignal?.aborted) {
       throw new DOMException("Aborted", "AbortError");
+    }
+    if (timedOut || timeoutController.signal.aborted) {
+      const timeoutErr = new Error(`Request timed out after ${timeoutMs}ms`);
+      timeoutErr.name = "TimeoutError";
+      throw timeoutErr;
     }
     if (err instanceof HttpStatusError) {
       throw err;
@@ -3208,16 +3447,18 @@ async function collectProbes(options) {
     let lastErr = null;
     let completed = false;
     let adaptedAttempts = 0;
+    let callMaxTokensOverride = null;
     const attemptLimit = mode.isAnthropicHandshake ? Math.min(maxRetries, 2) : maxRetries;
     for (let attempt = 1; attempt <= attemptLimit; attempt++) {
       if (options.signal?.aborted) {
         return { completed: false, aborted: true, lastErr };
       }
+      const effectiveMaxTokensOverride = callMaxTokensOverride != null && adaptive.maxTokensOverride != null ? Math.max(callMaxTokensOverride, adaptive.maxTokensOverride) : callMaxTokensOverride ?? adaptive.maxTokensOverride;
       const sentFlags = {
         minimalReasoning: adaptive.minimalReasoning,
         omitReasoning: adaptive.omitReasoning,
         omitTemperature: adaptive.omitTemperature,
-        maxTokensOverride: adaptive.maxTokensOverride,
+        maxTokensOverride: effectiveMaxTokensOverride,
         useMaxCompletionTokens: adaptive.useMaxCompletionTokens,
         useAdaptiveThinking: adaptive.useAdaptiveThinking
       };
@@ -3241,11 +3482,14 @@ async function collectProbes(options) {
           res.explicit_reasoning
         );
         const hasDetectedThinking = parsed.has_reasoning_trace || (res.usage.reasoning_tokens ?? 0) > 0 || Boolean(res.anthropic_telemetry?.has_thinking_block);
-        if (adaptedAttempts < 2 && parsed.status === "empty" && (res.finish_reason === "length" || res.finish_reason === "max_tokens" || res.finish_reason === "max_output_tokens" || res.finish_reason === "incomplete" || hasDetectedThinking) && options.target.maxTokens == null && (sentFlags.maxTokensOverride ?? maxTokensDefault) < 1024) {
-          if (canAdaptReasoning) {
-            adaptive.omitReasoning = true;
+        const sentMaxTokens = sentFlags.maxTokensOverride ?? maxTokensDefault;
+        const explicitTruncFinish = res.finish_reason === "length" || res.finish_reason === "max_tokens" || res.finish_reason === "max_output_tokens" || res.finish_reason === "incomplete";
+        const hitTokenBudget = explicitTruncFinish || res.usage.output_tokens != null && res.usage.output_tokens >= sentMaxTokens;
+        if (adaptedAttempts < 2 && (parsed.status === "empty" || parsed.status === "invalid" && hitTokenBudget) && (hitTokenBudget || hasDetectedThinking) && options.target.maxTokens == null && sentMaxTokens < 1024) {
+          callMaxTokensOverride = 1024;
+          if (hasDetectedThinking && parsed.status === "empty") {
+            adaptive.maxTokensOverride = Math.max(adaptive.maxTokensOverride ?? 0, 1024);
           }
-          adaptive.maxTokensOverride = Math.max(adaptive.maxTokensOverride ?? 0, 1024);
           adaptedAttempts++;
           attempt--;
           continue;
@@ -3311,7 +3555,7 @@ async function collectProbes(options) {
         break;
       } catch (err) {
         lastErr = err;
-        if (options.signal?.aborted || err instanceof Error && err.name === "AbortError") {
+        if (options.signal?.aborted) {
           return { completed: false, aborted: true, lastErr };
         }
         if (!sentFlags.useMaxCompletionTokens && proto === "openai-chat" && adaptedAttempts < 3 && err instanceof HttpStatusError && err.status === 400 && /max_completion_tokens|unsupported.*max_tokens/i.test(err.message)) {
@@ -3457,7 +3701,11 @@ async function sendAnthropicMessagesRaw(target, payload, options) {
   const fetchImpl = options.customFetch ?? fetch;
   const timeoutMs = Math.max(2e3, options.timeoutMs ?? 45e3);
   const timeoutController = new AbortController();
-  const timeoutHandle = setTimeout(() => timeoutController.abort(), timeoutMs);
+  let timedOut = false;
+  const timeoutHandle = setTimeout(() => {
+    timedOut = true;
+    timeoutController.abort();
+  }, timeoutMs);
   const onOuterAbort = () => timeoutController.abort();
   if (options.signal) {
     if (options.signal.aborted) {
@@ -3496,9 +3744,7 @@ async function sendAnthropicMessagesRaw(target, payload, options) {
       ok = Boolean(relayParsed.ok);
       body = typeof relayParsed.body === "string" ? relayParsed.body : "";
     } else {
-      if (typeof window !== "undefined") {
-        headers["anthropic-dangerous-direct-browser-access"] = "true";
-      }
+      headers["anthropic-dangerous-direct-browser-access"] = "true";
       const directInit = {
         method: "POST",
         headers,
@@ -3532,6 +3778,16 @@ async function sendAnthropicMessagesRaw(target, payload, options) {
     } catch {
     }
     return { status, ok, body: cleanBody, json };
+  } catch (err) {
+    if (options.signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+    if (timedOut || timeoutController.signal.aborted) {
+      const timeoutErr = new Error(`Request timed out after ${timeoutMs}ms`);
+      timeoutErr.name = "TimeoutError";
+      throw timeoutErr;
+    }
+    throw err;
   } finally {
     clearTimeout(timeoutHandle);
     options.signal?.removeEventListener("abort", onOuterAbort);
@@ -3621,6 +3877,7 @@ async function verifyEndpointThinkingSignature(target, options = {}) {
       signatureKind: "none",
       signatureLen: 0,
       thinkingTokens: null,
+      controlHttpStatus: null,
       tamperHttpStatus: null,
       tamperDetail: "Thinking signature verification applies to Anthropic Messages / Claude endpoints.",
       elapsedMs: Math.round(performance.now() - tStart)
@@ -3635,13 +3892,26 @@ async function verifyEndpointThinkingSignature(target, options = {}) {
         signatureKind: "none",
         signatureLen: 0,
         thinkingTokens: first.thinkingTokens,
+        controlHttpStatus: null,
         tamperHttpStatus: null,
         tamperDetail: first.error ?? "Endpoint returned no thinking block signature.",
         elapsedMs: Math.round(performance.now() - tStart)
       };
     }
-    const tamperedSig = flipOneBitInSignature(first.signature);
-    const replayPayload = {
+    if (first.signatureKind === "fake_uuid") {
+      return {
+        status: "forged_uuid_signature",
+        responseId: first.responseId,
+        signatureKind: first.signatureKind,
+        signatureLen: first.signature.length,
+        thinkingTokens: first.thinkingTokens,
+        controlHttpStatus: null,
+        tamperHttpStatus: null,
+        tamperDetail: "Endpoint returned a synthetic UUID instead of a native Protobuf thinking signature.",
+        elapsedMs: Math.round(performance.now() - tStart)
+      };
+    }
+    const mkReplayPayload = (sig) => ({
       model: target.model,
       max_tokens: 64,
       temperature: 1,
@@ -3653,27 +3923,31 @@ async function verifyEndpointThinkingSignature(target, options = {}) {
         {
           role: "assistant",
           content: [
-            { type: "thinking", thinking: first.thinkingText, signature: tamperedSig },
+            { type: "thinking", thinking: first.thinkingText, signature: sig },
             { type: "text", text: first.textContent }
           ]
         },
         { role: "user", content: "Reply with OK." }
       ]
-    };
-    const replay = await sendAnthropicMessagesRaw(target, replayPayload, options);
-    const detailSnippet = sanitizeRemoteText(replay.body.slice(0, 200), true);
-    if (first.signatureKind === "fake_uuid") {
+    });
+    const control = await sendAnthropicMessagesRaw(target, mkReplayPayload(first.signature), options);
+    if (!control.ok) {
+      const controlSnippet = sanitizeRemoteText(control.body.slice(0, 200), true);
       return {
-        status: "forged_uuid_signature",
+        status: "control_rejected",
         responseId: first.responseId,
         signatureKind: first.signatureKind,
         signatureLen: first.signature.length,
         thinkingTokens: first.thinkingTokens,
-        tamperHttpStatus: replay.status,
-        tamperDetail: detailSnippet,
+        controlHttpStatus: control.status,
+        tamperHttpStatus: null,
+        tamperDetail: controlSnippet || `Endpoint rejected its own unmodified thinking block (HTTP ${control.status}); multi-turn thinking signature replay is not supported.`,
         elapsedMs: Math.round(performance.now() - tStart)
       };
     }
+    const tamperedSig = flipOneBitInSignature(first.signature);
+    const replay = await sendAnthropicMessagesRaw(target, mkReplayPayload(tamperedSig), options);
+    const detailSnippet = sanitizeRemoteText(replay.body.slice(0, 200), true);
     if (replay.status === 400 && /signature|thinking/i.test(replay.body)) {
       return {
         status: "verified_strict",
@@ -3681,6 +3955,7 @@ async function verifyEndpointThinkingSignature(target, options = {}) {
         signatureKind: first.signatureKind,
         signatureLen: first.signature.length,
         thinkingTokens: first.thinkingTokens,
+        controlHttpStatus: control.status,
         tamperHttpStatus: replay.status,
         tamperDetail: detailSnippet,
         elapsedMs: Math.round(performance.now() - tStart)
@@ -3693,8 +3968,9 @@ async function verifyEndpointThinkingSignature(target, options = {}) {
         signatureKind: first.signatureKind,
         signatureLen: first.signature.length,
         thinkingTokens: first.thinkingTokens,
+        controlHttpStatus: control.status,
         tamperHttpStatus: replay.status,
-        tamperDetail: "Endpoint accepted a 1-bit mutated thinking signature with HTTP 200.",
+        tamperDetail: "Endpoint accepted both the unmodified signature and a 1-bit mutated thinking signature with HTTP 200.",
         elapsedMs: Math.round(performance.now() - tStart)
       };
     }
@@ -3704,6 +3980,7 @@ async function verifyEndpointThinkingSignature(target, options = {}) {
       signatureKind: first.signatureKind,
       signatureLen: first.signature.length,
       thinkingTokens: first.thinkingTokens,
+      controlHttpStatus: control.status,
       tamperHttpStatus: replay.status,
       tamperDetail: detailSnippet,
       elapsedMs: Math.round(performance.now() - tStart)
@@ -3715,6 +3992,7 @@ async function verifyEndpointThinkingSignature(target, options = {}) {
       signatureKind: "none",
       signatureLen: 0,
       thinkingTokens: null,
+      controlHttpStatus: null,
       tamperHttpStatus: null,
       tamperDetail: err instanceof Error ? err.message : String(err),
       elapsedMs: Math.round(performance.now() - tStart)
@@ -3891,14 +4169,14 @@ function composeFinalScoreFromBase(params) {
       label: zh ? extraHardCap.labelZh : extraHardCap.labelEn
     });
   }
-  if (attributionGate?.reason === "excess_dispersion" || attributionGate?.excessDispersion != null && attributionGate.excessDispersion > ABG_CORE_MAX_EXCESS_DISPERSION) {
+  if (verdict !== "match" && (attributionGate?.reason === "excess_dispersion" || attributionGate?.excessDispersion != null && attributionGate.excessDispersion > ABG_CORE_MAX_EXCESS_DISPERSION)) {
     hardCaps.push({
       code: "cap_excess_dispersion",
       cap: 55,
       label: zh ? "\u8272\u5F69\u5206\u5E03\u8D85\u6563\u5EA6\u504F\u9AD8\uFF08\u7591\u4F3C\u6DF7\u6D41\uFF09" : "Elevated color dispersion (possible mixing)"
     });
   }
-  if (!isSelfAudit) {
+  if (!isSelfAudit && verdict !== "match") {
     if (byCode.has("mixed_upstream_telemetry")) {
       hardCaps.push({
         code: "cap_mixed_upstream",
@@ -3987,6 +4265,20 @@ function composeFinalScoreFromBase(params) {
         code: "channel_telemetry_shape",
         penalty: 4,
         label: zh ? "\u975E\u6807\u51C6 ID \u6216\u7B7E\u540D\u4F53\u79EF\u5F02\u5E38" : "Non-canonical ID or signature shape"
+      });
+    }
+    if (byCode.has("leaked_control_tag")) {
+      channelItems.push({
+        code: "channel_leaked_control_tag",
+        penalty: 10,
+        label: zh ? "\u6B63\u6587\u6F0F\u51FA\u975E\u5B98\u65B9\u63A7\u5236\u6807\u7B7E" : "Leaked non-official control tags"
+      });
+    }
+    if (byCode.has("constant_pegged_output_tokens")) {
+      channelItems.push({
+        code: "channel_constant_pegged_output_tokens",
+        penalty: 8,
+        label: zh ? "\u8F93\u51FA Token \u6052\u5B9A\u9501\u6B7B" : "Constant pegged output_tokens"
       });
     }
     if (byCode.has("reported_model_mismatch")) {
@@ -4084,7 +4376,7 @@ function applySignatureCheckToReport(report, signatureCheck) {
   let headline = report.headline;
   if (report.verdict === "match" && report.claimedModelResolved) {
     const dict = getDictionary(report.locale);
-    const hasSurfaceDrift = report.claimedModelResolved.metrics.hex_jsd >= 0.35;
+    const hasSurfaceDrift = report.claimedModelResolved.metrics.hex_jsd >= 0.55;
     headline = hasSurfaceDrift ? dict.verdictHeadlines.matchWithSurfaceDrift(
       report.claimedModelResolved.modelId,
       nextBreakdown.finalScore
@@ -4168,36 +4460,22 @@ function summarizeCellMap(sourceCells) {
   }
   return out;
 }
-function summarizeModelCells(model, mode, preferCotProfile = false, queryCellKeys, baseMinRequired = 2) {
-  if (preferCotProfile) {
-    const hasCotStd = Boolean(model.cotCells && Object.keys(model.cotCells).length > 0);
-    const hasCotImp = Boolean(
-      model.cotImplicitCells && Object.keys(model.cotImplicitCells).length > 0
-    );
-    const cotSource = mode === "both" && (hasCotStd || hasCotImp) ? {
-      ...hasCotStd ? model.cotCells : model.cells,
-      ...hasCotImp ? model.cotImplicitCells : model.implicitCells ?? {}
-    } : mode === "implicit" && hasCotImp ? model.cotImplicitCells : mode === "standard" && hasCotStd ? model.cotCells : null;
-    if (cotSource) {
-      const cotSummarized = summarizeCellMap(cotSource);
-      const cotCount = Object.keys(cotSummarized).length;
-      if (cotCount >= 2) {
-        if (!queryCellKeys || queryCellKeys.length === 0) {
-          return { cells: cotSummarized, profile: "cot_low" };
-        }
-        const minReq = Math.max(2, Math.min(baseMinRequired, Math.ceil(cotCount * 0.6)));
-        let shared = 0;
-        for (const ck of queryCellKeys) {
-          if (ck in cotSummarized) shared++;
-        }
-        if (shared >= minReq) {
-          return { cells: cotSummarized, profile: "cot_low" };
-        }
-      }
-    }
-  }
+function getStandardModelCells(model, mode) {
   const sourceCells = mode === "both" ? { ...model.cells, ...model.implicitCells ?? {} } : mode === "implicit" && model.implicitCells && Object.keys(model.implicitCells).length > 0 ? model.implicitCells : model.cells;
-  return { cells: summarizeCellMap(sourceCells), profile: "standard" };
+  return summarizeCellMap(sourceCells);
+}
+function getCotModelCells(model, mode) {
+  const hasCotStd = Boolean(model.cotCells && Object.keys(model.cotCells).length > 0);
+  const hasCotImp = Boolean(
+    model.cotImplicitCells && Object.keys(model.cotImplicitCells).length > 0
+  );
+  const cotSource = mode === "both" && (hasCotStd || hasCotImp) ? {
+    ...hasCotStd ? model.cotCells : model.cells,
+    ...hasCotImp ? model.cotImplicitCells : model.implicitCells ?? {}
+  } : mode === "implicit" && hasCotImp ? model.cotImplicitCells : mode === "standard" && hasCotStd ? model.cotCells : null;
+  if (!cotSource) return null;
+  const cotSummarized = summarizeCellMap(cotSource);
+  return Object.keys(cotSummarized).length >= 2 ? cotSummarized : null;
 }
 function extractQuerySwatches(queryCells) {
   const anchorKeys = [
@@ -4236,17 +4514,19 @@ function extractQuerySwatches(queryCells) {
   }
   return swatches;
 }
-function selectThreshold(thresholds, queryCells, useUStat, stage) {
+function selectThreshold(thresholds, queryCells, useUStat, stage, refMedianReps) {
   const cellKeys = Object.keys(queryCells);
   const cellCounts = Object.values(queryCells).map((c) => c.n_valid);
-  const medReps = median(cellCounts) ?? 0;
+  const queryMedReps = median(cellCounts) ?? 0;
+  const effectiveMedReps = refMedianReps != null && Number.isFinite(refMedianReps) && refMedianReps > 0 ? Math.min(queryMedReps, refMedianReps) : queryMedReps;
   const nCells = cellCounts.length;
   const metric = useUStat ? "u_reg_clipped" : "energy_reg";
   const allStealth = cellKeys.length > 0 && cellKeys.every((k) => k.startsWith("imp_"));
   const stage2MinReps = allStealth ? 4 : 5;
-  const hasDeepReps = medReps >= stage2MinReps;
-  const stageUsed = stage === "stage2" || stage !== "stage1" && hasDeepReps ? "stage2" : "stage1";
-  if (hasDeepReps) {
+  const queryHasDeepReps = queryMedReps >= stage2MinReps;
+  const effectiveHasDeepReps = effectiveMedReps >= stage2MinReps;
+  const stageUsed = stage === "stage2" || stage !== "stage1" && queryHasDeepReps ? "stage2" : "stage1";
+  if (effectiveHasDeepReps) {
     if (nCells <= 12) {
       return {
         protocol: "B10_stage2",
@@ -4267,7 +4547,8 @@ function selectThreshold(thresholds, queryCells, useUStat, stage) {
       stageUsed
     };
   }
-  if (nCells <= 12) {
+  const isUltraSparseRef = refMedianReps != null && refMedianReps <= 2;
+  if (nCells <= 12 && !isUltraSparseRef) {
     return {
       protocol: "B10_stage1",
       metric,
@@ -4343,7 +4624,7 @@ async function verifyEndpoint(options) {
   const validSamples = options.samples.filter((s) => s.parsed?.status === "valid");
   const validWithReasoning = validSamples.filter(sampleHasReasoning).length;
   const queryCotRate = validSamples.length > 0 ? validWithReasoning / validSamples.length : 0;
-  const preferCotProfile = queryCotRate >= 0.4;
+  const evaluateCotProfile = queryCotRate >= 0.15;
   const latencies = options.samples.map((s) => s.latency_ms).filter((v) => v != null && Number.isFinite(v));
   const cellHexEntropies = queryCellKeys.map(
     (ck) => shannonEntropyBits(queryCells[ck].hex_counts)
@@ -4397,6 +4678,7 @@ async function verifyEndpoint(options) {
   if (isInsufficientData) {
     return {
       locale,
+      libraryVersion: library.version,
       verdict: "unknown",
       insufficientData: true,
       matchScore: 0,
@@ -4446,24 +4728,14 @@ async function verifyEndpoint(options) {
   const modelCellsCache = /* @__PURE__ */ new Map();
   const claimedDescriptor = claimedRef ?? { id: options.claimedModel };
   let claimedRefCoverage = null;
-  for (const model of library.models) {
-    const { cells: refCells, profile: reasoningProfile } = summarizeModelCells(
-      model,
-      cellMode,
-      preferCotProfile,
-      queryCellKeys,
-      baseMinRequired
-    );
+  const scoreProfile = (refCells, profile) => {
     const refCellCount = Object.keys(refCells).length;
     if (refCellCount < 2) {
-      if (claimedRef && model.id === claimedRef.id) {
-        const sharedCount = queryCellKeys.filter((ck) => Boolean(refCells[ck])).length;
-        const jointQ = queryCellKeys.filter(
-          (ck) => (refCells[ck]?.n_valid ?? 0) >= requiredRepsPerCell && (queryCells[ck]?.n_valid ?? 0) >= requiredRepsPerCell
-        ).length;
-        claimedRefCoverage = { sharedCells: sharedCount, jointQualifiedCells: jointQ };
-      }
-      continue;
+      const sharedCount = queryCellKeys.filter((ck) => Boolean(refCells[ck])).length;
+      const jointQ = queryCellKeys.filter(
+        (ck) => (refCells[ck]?.n_valid ?? 0) >= requiredRepsPerCell && (queryCells[ck]?.n_valid ?? 0) >= requiredRepsPerCell
+      ).length;
+      return { qualified: false, sharedCount, jointQ };
     }
     const agg = computeAggregateDistance(refCells, queryCells, {
       includeReasoningSideChannel: queryHasReasoning
@@ -4472,17 +4744,48 @@ async function verifyEndpoint(options) {
     const jointQualified = sharedKeys.filter(
       (ck) => (refCells[ck]?.n_valid ?? 0) >= requiredRepsPerCell && (queryCells[ck]?.n_valid ?? 0) >= requiredRepsPerCell
     ).length;
-    if (claimedRef && model.id === claimedRef.id) {
-      claimedRefCoverage = {
-        sharedCells: sharedKeys.length,
-        jointQualifiedCells: jointQualified
-      };
-    }
     if (!agg || sharedKeys.length < requiredMinSharedForRef || jointQualified < requiredMinJointQualified) {
+      return { qualified: false, sharedCount: sharedKeys.length, jointQ: jointQualified };
+    }
+    const attrRatio = attributionCompositeRatio(agg.metrics, thresh.tauEnergy, thresh.tauHybrid);
+    return {
+      qualified: true,
+      refCells,
+      profile,
+      agg,
+      attrRatio,
+      sharedCount: sharedKeys.length,
+      jointQ: jointQualified
+    };
+  };
+  for (const model of library.models) {
+    const stdCells = getStandardModelCells(model, cellMode);
+    const stdScored = scoreProfile(stdCells, "standard");
+    let chosen = stdScored.qualified ? stdScored : null;
+    if (evaluateCotProfile) {
+      const cotCells = getCotModelCells(model, cellMode);
+      if (cotCells) {
+        const cotScored = scoreProfile(cotCells, "cot_low");
+        if (cotScored.qualified) {
+          if (!chosen) {
+            chosen = cotScored;
+          } else {
+            const cotCloser = cotScored.attrRatio < chosen.attrRatio - 1e-9 || Math.abs(cotScored.attrRatio - chosen.attrRatio) <= 1e-9 && queryCotRate >= 0.5;
+            if (cotCloser) {
+              chosen = cotScored;
+            }
+          }
+        }
+      }
+    }
+    if (claimedRef && model.id === claimedRef.id) {
+      claimedRefCoverage = chosen ? { sharedCells: chosen.sharedCount, jointQualifiedCells: chosen.jointQ } : { sharedCells: stdScored.sharedCount, jointQualifiedCells: stdScored.jointQ };
+    }
+    if (!chosen) {
       continue;
     }
+    const { refCells, profile: reasoningProfile, agg, attrRatio } = chosen;
     modelCellsCache.set(model.id, refCells);
-    const attrRatio = attributionCompositeRatio(agg.metrics, thresh.tauEnergy, thresh.tauHybrid);
     candidates.push({
       modelId: model.id,
       displayName: model.displayName,
@@ -4541,26 +4844,36 @@ async function verifyEndpoint(options) {
   let recommendStage2 = false;
   let attributionConfirmed = false;
   let matchScore = 0;
-  let effectiveMetric = thresh.metric;
-  let effectiveTauMid = thresh.tauMid;
-  let effectiveTauU0 = thresh.tauU0;
+  const claimedRefCellsPre = claimedRef ? modelCellsCache.get(claimedRef.id) : void 0;
+  const claimedSharedNsPre = [];
+  if (claimedRefCellsPre) {
+    for (const ck of Object.keys(queryCells)) {
+      const rc = claimedRefCellsPre[ck];
+      if (rc) claimedSharedNsPre.push(rc.n_valid);
+    }
+  }
+  const claimedRefMedianNPre = median(claimedSharedNsPre);
+  const claimedThresh = claimedRefMedianNPre !== null ? selectThreshold(thresholds, queryCells, canUseUStat, options.stage, claimedRefMedianNPre) : thresh;
+  let effectiveProtocol = claimedThresh.protocol;
+  let effectiveMetric = claimedThresh.metric;
+  let effectiveTauMid = claimedThresh.tauMid;
+  let effectiveTauU0 = claimedThresh.tauU0;
   const nextStage2Preset = resolveStage2Preset(void 0, options.samples, "independent");
   const nextStage2Plan = options.recommendedStage2Override ?? {
     preset: nextStage2Preset,
     mode: nextStage2Preset === "stage2_confirm" ? "independent" : "append",
     calls: getPresetScheduleSpec(nextStage2Preset).expectedCalls
   };
-  const syncEffectiveThreshold = (eff) => {
+  const syncEffectiveThreshold = (eff, prot = effectiveProtocol) => {
+    effectiveProtocol = prot;
     effectiveMetric = eff.metric;
     effectiveTauMid = eff.tau;
-    if (eff.metric !== thresh.metric) {
-      const protCutoffs = thresholds.cutoffs[thresh.protocol];
-      effectiveTauU0 = protCutoffs?.[eff.metric]?.tau_u0;
-    }
+    const protCutoffs = thresholds.cutoffs[prot];
+    effectiveTauU0 = protCutoffs?.[eff.metric]?.tau_u0;
   };
-  const effClaimed = claimedCandidate ? candidateEffectiveMetric(claimedCandidate.metrics, thresh) : null;
+  const effClaimed = claimedCandidate ? candidateEffectiveMetric(claimedCandidate.metrics, claimedThresh) : null;
   if (effClaimed) {
-    syncEffectiveThreshold(effClaimed);
+    syncEffectiveThreshold(effClaimed, claimedThresh.protocol);
   }
   const refCellsForAnomaly = claimedCandidate ? modelCellsCache.get(claimedCandidate.modelId) : topCandidate ? modelCellsCache.get(topCandidate.modelId) : void 0;
   const anomalies = detectQueryAnomalies(options.samples, {
@@ -4630,12 +4943,17 @@ async function verifyEndpoint(options) {
         nextStage2Plan
       );
     } else if (lowNeighbors) {
+      const isSelfAuditMode = options.scoringMode === "subagent_self_audit";
       verdict = "unknown";
       matchScore = topCandidate ? topCandidate.matchScore : 0;
-      headline = dict.verdictHeadlines.unknownModelLowNeighbors(options.claimedModel);
+      headline = dict.verdictHeadlines.unknownModelLowNeighbors(
+        options.claimedModel,
+        isSelfAuditMode
+      );
       summary = dict.verdictSummaries.unknownModelLowNeighbors(
         options.claimedModel,
-        attributionGate
+        attributionGate,
+        isSelfAuditMode
       );
     } else {
       verdict = "unknown";
@@ -4651,23 +4969,15 @@ async function verifyEndpoint(options) {
       );
     }
   } else {
-    const resolvedClaimed = effClaimed ?? candidateEffectiveMetric(claimedCandidate.metrics, thresh);
-    syncEffectiveThreshold(resolvedClaimed);
+    const resolvedClaimed = effClaimed ?? candidateEffectiveMetric(claimedCandidate.metrics, claimedThresh);
+    syncEffectiveThreshold(resolvedClaimed, claimedThresh.protocol);
     const dClaimed = resolvedClaimed.dist;
     const tau = resolvedClaimed.tau;
     matchScore = distanceToMatchScore(dClaimed, tau);
     const attrClaimed = attributionCompositeRatio(claimedCandidate.metrics, thresh.tauEnergy, thresh.tauHybrid);
     const attrTop = topCandidate ? attributionCompositeRatio(topCandidate.metrics, thresh.tauEnergy, thresh.tauHybrid) : attrClaimed;
     const attrSecond = secondCandidate ? attributionCompositeRatio(secondCandidate.metrics, thresh.tauEnergy, thresh.tauHybrid) : Infinity;
-    const claimedRefCells = modelCellsCache.get(claimedRef.id);
-    const claimedSharedNs = [];
-    if (claimedRefCells) {
-      for (const ck of Object.keys(queryCells)) {
-        const rc = claimedRefCells[ck];
-        if (rc) claimedSharedNs.push(rc.n_valid);
-      }
-    }
-    const claimedRefMedianN = median(claimedSharedNs);
+    const claimedRefMedianN = claimedRefMedianNPre;
     let usedSmallBaselineRescue = false;
     const suspiciousCeiling = tau * 1.35;
     const hasBetterOther = topCandidate !== null && topCandidate.modelId !== claimedCandidate.modelId && !claimedRef.isCustom && attrTop < attrClaimed - 0.25 && topCandidate.metrics.energy_reg < claimedCandidate.metrics.energy_reg && topCandidate.metrics.hybrid < claimedCandidate.metrics.hybrid;
@@ -4675,7 +4985,7 @@ async function verifyEndpoint(options) {
     if (dClaimed <= tau && !hasBetterOther) {
       verdict = "match";
       attributionConfirmed = true;
-      const hasSurfaceDrift = claimedCandidate.metrics.hex_jsd >= 0.35;
+      const hasSurfaceDrift = claimedCandidate.metrics.hex_jsd >= 0.55;
       headline = hasSurfaceDrift ? dict.verdictHeadlines.matchWithSurfaceDrift(claimedRef.id, matchScore) : dict.verdictHeadlines.match(claimedRef.id, matchScore);
       summary = hasSurfaceDrift ? dict.verdictSummaries.matchWithSurfaceDrift(
         claimedRef.id,
@@ -4744,7 +5054,7 @@ async function verifyEndpoint(options) {
           nextStage2Plan
         );
       }
-    } else if (claimedRefMedianN !== null && claimedRefMedianN <= 3 && topCandidate !== null && topCandidate.modelId === claimedCandidate.modelId && claimedCandidate.metrics.hex_jsd <= 0.35 && dClaimed <= tau * 1.6) {
+    } else if (claimedRefMedianN !== null && claimedRefMedianN <= 3 && topCandidate !== null && topCandidate.modelId === claimedCandidate.modelId && claimedCandidate.metrics.hex_jsd <= 0.55 && dClaimed <= tau * 1.6) {
       verdict = "suspicious";
       usedSmallBaselineRescue = true;
       recommendStage2 = thresh.stageUsed === "stage1";
@@ -4882,11 +5192,11 @@ async function verifyEndpoint(options) {
     let primaryColorScore = null;
     let hybridColorScore = null;
     if (claimedRef && claimedCandidate) {
-      const resolvedClaimed = effClaimed ?? candidateEffectiveMetric(claimedCandidate.metrics, thresh);
+      const resolvedClaimed = effClaimed ?? candidateEffectiveMetric(claimedCandidate.metrics, claimedThresh);
       primaryColorScore = distanceToCompositeColorScore(resolvedClaimed.dist, resolvedClaimed.tau);
       hybridColorScore = distanceToCompositeColorScore(
         claimedCandidate.metrics.hybrid,
-        thresh.tauHybrid
+        claimedThresh.tauHybrid
       );
       baseColorScore = Math.round(0.7 * primaryColorScore + 0.3 * hybridColorScore);
       if (verdict === "match") {
@@ -4942,7 +5252,7 @@ async function verifyEndpoint(options) {
     });
     matchScore = scoreBreakdown.finalScore;
     if (verdict === "match" && claimedRef && claimedCandidate) {
-      const hasSurfaceDrift = claimedCandidate.metrics.hex_jsd >= 0.35;
+      const hasSurfaceDrift = claimedCandidate.metrics.hex_jsd >= 0.55;
       headline = hasSurfaceDrift ? dict.verdictHeadlines.matchWithSurfaceDrift(claimedRef.id, matchScore) : dict.verdictHeadlines.match(claimedRef.id, matchScore);
     }
   }
@@ -4954,6 +5264,7 @@ async function verifyEndpoint(options) {
   });
   return {
     locale,
+    libraryVersion: library.version,
     verdict,
     matchScore,
     rawColorMatchScore,
@@ -4976,11 +5287,11 @@ async function verifyEndpoint(options) {
     attributionMetric: "energy_hybrid",
     attributionConfirmed,
     attributionGate,
-    reasoningProfileUsed: preferCotProfile ? "cot_low" : "standard",
+    reasoningProfileUsed: (claimedCandidate ?? topCandidate)?.reasoningProfile ?? "standard",
     observedCotRate: Number(queryCotRate.toFixed(4)),
     stageUsed: thresh.stageUsed,
     thresholdUsed: {
-      protocol: thresh.protocol,
+      protocol: effectiveProtocol,
       metric: effectiveMetric,
       tauMid: effectiveTauMid,
       tauU0: effectiveTauU0
@@ -5115,24 +5426,35 @@ async function compareEndpoints(options) {
   }
   const rawSimilarityScore = distanceToMatchScore(distPrimary, effTauMid);
   const lowBudgetScreening = compareMode === "cross_provider" && nShared <= 12;
+  const sameGatewayTauHybrid = minMedianReps >= 5 ? thresholds.cutoffs.B6v6.hybrid.tau_mid : thresholds.cutoffs.B3v3.hybrid.tau_mid;
+  const sameGatewayHybridCap = sameGatewayTauHybrid * 1.3;
   let verdict;
-  if (compareMode === "cross_provider" ? distPrimary <= effTauMid : distPrimary <= effTauMid && agg.metrics.hex_jsd < 0.35) {
+  if (compareMode === "cross_provider" ? distPrimary <= effTauMid : distPrimary <= effTauMid && agg.metrics.hybrid <= sameGatewayHybridCap) {
     verdict = "same_model";
   } else if (distPrimary <= driftMax) {
     verdict = "drifted";
   } else {
     verdict = "different_model";
   }
-  let similarityScore = distanceToCompositeColorScore(distPrimary, effTauMid);
+  let similarityScore;
   if (verdict === "same_model") {
+    similarityScore = distanceToCompositeColorScore(distPrimary, effTauMid);
     if (pVal !== null && pVal >= 0.25) similarityScore += 3;
     else if (pVal !== null && pVal >= 0.1) similarityScore += 1;
     const cap = lowBudgetScreening ? 92 : 100;
     similarityScore = Math.max(75, Math.min(cap, similarityScore));
   } else if (verdict === "drifted") {
-    similarityScore = Math.max(50, Math.min(74, similarityScore));
+    if (distPrimary <= effTauMid) {
+      const ratio = effTauMid > 0 ? Math.min(1, Math.max(0, distPrimary / effTauMid)) : 0;
+      similarityScore = Math.max(70, Math.min(74, Math.round(74 - 4 * ratio)));
+    } else {
+      const span = Math.max(driftMax - effTauMid, 1e-6);
+      const t = Math.min(1, Math.max(0, (distPrimary - effTauMid) / span));
+      similarityScore = Math.max(55, Math.min(70, Math.round(70 - 15 * t)));
+    }
   } else {
-    similarityScore = Math.max(0, Math.min(52, similarityScore));
+    const excessRatio = (distPrimary - driftMax) / Math.max(effTauMid, 1e-6);
+    similarityScore = Math.max(0, Math.min(54, Math.round(54 * Math.exp(-1.1 * excessRatio))));
   }
   let headline;
   let summary;
@@ -5165,14 +5487,48 @@ async function compareEndpoints(options) {
       lowBudgetScreening
     );
   }
-  const anomalies = detectQueryAnomalies(options.samplesB, {
+  const energyTauForSurface = compareMode === "cross_provider" ? sameGatewayTauMid : effTauMid;
+  const anomaliesA = detectQueryAnomalies(options.samplesA, {
+    locale,
+    refCells: cellsB,
+    queryCells: cellsA,
+    plannedCalls: plannedCallsA
+  });
+  const anomaliesB = detectQueryAnomalies(options.samplesB, {
     locale,
     refCells: cellsA,
     queryCells: cellsB,
     aggMetrics: agg.metrics,
-    tauMid: effTauMid,
+    tauMid: energyTauForSurface,
     plannedCalls: plannedCallsB
   });
+  const tagA = locale === "zh-CN" ? "\u3010A \u7AEF\u3011" : "[Endpoint A] ";
+  const tagB = locale === "zh-CN" ? "\u3010B \u7AEF\u3011" : "[Endpoint B] ";
+  const mapA = new Map(anomaliesA.map((a) => [a.code, a]));
+  const mapB = new Map(anomaliesB.map((b) => [b.code, b]));
+  const allCodes = Array.from(/* @__PURE__ */ new Set([...mapA.keys(), ...mapB.keys()]));
+  const anomalies = [];
+  for (const code of allCodes) {
+    const a = mapA.get(code);
+    const b = mapB.get(code);
+    if (code === "cross_gateway_surface_drift") {
+      if (b) anomalies.push(b);
+      else if (a) anomalies.push(a);
+    } else if (a && b) {
+      const winner = severityRank(a.severity) >= severityRank(b.severity) ? a : b;
+      const mergedCount = a.count != null || b.count != null ? (a.count ?? 0) + (b.count ?? 0) : void 0;
+      anomalies.push({
+        ...winner,
+        detail: `${tagA}${a.detail} ${tagB}${b.detail}`,
+        ...mergedCount !== void 0 ? { count: mergedCount } : {},
+        share: a.share != null && b.share != null ? Math.max(a.share, b.share) : a.share ?? b.share
+      });
+    } else if (a) {
+      anomalies.push({ ...a, detail: `${tagA}${a.detail}` });
+    } else if (b) {
+      anomalies.push({ ...b, detail: `${tagB}${b.detail}` });
+    }
+  }
   return {
     locale,
     compareMode,
@@ -5623,19 +5979,21 @@ function buildSelfAuditCaveat(sourceMode, harness) {
   return {
     sourceMode,
     harness: harnessLabel,
-    summaryZh: `\u672C\u6B21\u7ED3\u679C\u901A\u8FC7\u5BBF\u4E3B\u673A\u72EC\u7ACB\u5B50\u4EE3\u7406\u91C7\u6837\u5F97\u51FA${harnessSuffixZh}\u3002\u5B50\u4EE3\u7406\u4F1A\u7EE7\u627F\u5BBF\u4E3B\u673A\u5185\u7F6E\u7684\u7CFB\u7EDF\u63D0\u793A\u8BCD\u3001\u5DE5\u5177\u58F0\u660E\u4E0E\u9ED8\u8BA4\u91C7\u6837\u6E29\u5EA6\uFF0C\u56E0\u6B64\u53EF\u80FD\u5F15\u5165\u4E00\u5B9A\u7A0B\u5EA6\u7684\u8272\u5F69\u504F\u79FB\u3002`,
-    summaryEn: `These results were collected via fresh isolated subagents inside the host harness${harnessSuffixEn}. Because subagents inherit the host's built-in system prompt, tool declarations, and default sampling temperature, moderate color shift can occur.`,
+    summaryZh: `\u672C\u6B21\u7ED3\u679C\u901A\u8FC7\u5BBF\u4E3B\u673A\u72EC\u7ACB\u5B50\u4EE3\u7406\u91C7\u6837\u5F97\u51FA${harnessSuffixZh}\u3002\u8BF7\u6CE8\u610F\u65B9\u6CD5\u5B66\u8FB9\u754C\uFF1A\u53C2\u8003\u5E93\u4E0E\u51BB\u7ED3\u9608\u503C\u5747\u5728\u5E72\u51C0\u88F8 API \u534F\u8BAE\u4E0B\u6821\u51C6\uFF0C\u800C\u5B50\u4EE3\u7406\u4F1A\u7EE7\u627F\u5BBF\u4E3B\u673A\u5185\u7F6E\u7CFB\u7EDF\u63D0\u793A\u8BCD\u3001\u5DE5\u5177\u58F0\u660E\u4E0E\u9ED8\u8BA4\u91C7\u6837\u6E29\u5EA6\uFF08HuePrint \u8BBA\u6587\u8981\u6C42\u5F55\u5165\u4E0E\u5BA1\u8BA1\u8D70\u540C\u4E00\u7CFB\u7EDF\u5305\u88C5\uFF09\uFF0C\u56E0\u6B64\u4EC5\u57FA\u4E8E\u5BBF\u4E3B\u5305\u88C5\u4E0B\u7684\u672A\u5F52\u56E0\u504F\u79BB\u4E0D\u80FD\u8BC1\u660E\u6A21\u578B\u88AB\u66FF\u6362\u3002`,
+    summaryEn: `These results were collected via fresh isolated subagents inside the host harness${harnessSuffixEn}. Methodological boundary: reference baselines and frozen thresholds are calibrated under clean raw API calls, whereas subagents inherit the host's built-in system prompt, tool declarations, and default sampling temperature (the HuePrint protocol requires enrollment and auditing under the same system wrapper); therefore an unattributed mismatch under a wrapped harness does NOT by itself prove model substitution.`,
     guidanceZh: [
       "\u5B50\u4EE3\u7406\u81EA\u68C0\u7684\u7EFC\u5408\u5339\u914D\u5EA6\u4EC5\u57FA\u4E8E\u8272\u5F69\u5206\u5E03\u878D\u5408\u3001\u7F6E\u6362\u68C0\u9A8C\u3001\u6563\u5EA6\u4E0E ABG \u5F52\u56E0\u95E8\u9650\u8BA1\u7B97\uFF0C\u5DF2\u81EA\u52A8\u6392\u9664\u601D\u8003\u7B7E\u540D\u3001response_id\u3001Token \u4E0E\u63D0\u793A\u8BCD\u6CE8\u5165\u7B49\u6E20\u9053\u9065\u6D4B\u9879\uFF08\u5BBF\u4E3B\u673A\u5B50\u4EE3\u7406\u65E0\u6CD5\u8BFB\u53D6\u5E95\u5C42\u63A5\u53E3\u9065\u6D4B\uFF09\u3002",
-      "\u82E5\u9AD8\u5206\u543B\u5408\u6807\u79F0\u6A21\u578B\uFF1A\u5C5E\u4E8E\u6781\u5F3A\u6B63\u9762\u8BC1\u636E\uFF0C\u8BF4\u660E\u5373\u4F7F\u53E0\u52A0\u5BBF\u4E3B\u7CFB\u7EDF\u63D0\u793A\u8BCD\uFF0C\u6307\u7EB9\u4ECD\u7A33\u5B9A\u5339\u914D\u3002",
-      "\u82E5\u9AD8\u5206\u5F52\u56E0\u5230\u53E6\u4E00\u5B8C\u5168\u4E0D\u540C\u5BB6\u65CF/\u6863\u4F4D\u7684\u6A21\u578B\uFF08\u901A\u8FC7 ABG \u5F52\u56E0\u95E8\u9650\uFF09\uFF1A\u5C5E\u4E8E\u5F3A\u6362\u82AF\u6216\u964D\u7EA7\u4FE1\u53F7\uFF0C\u5EFA\u8BAE\u7528 API \u76F4\u8FDE `check` / `sig-check` \u590D\u6838\u3002",
-      "\u82E5\u4EC5\u5448\u8F7B\u4E2D\u5EA6\u504F\u79BB\u4E14\u5168\u5E93\u672A\u5F52\u56E0\uFF1A\u4E0D\u8981\u8349\u7387\u5B9A\u7F6A\u6362\u82AF\uFF0C\u4F18\u5148\u8003\u8651\u5BBF\u4E3B\u957F\u7CFB\u7EDF\u63D0\u793A\u8BCD\u3001\u9ED8\u8BA4\u6E29\u5EA6\u6216\u5185\u7F6E\u601D\u8003\u6863\u4F4D\u5F15\u8D77\u7684\u504F\u79FB\uFF0C\u53EF\u52A0\u6D4B `stealth` \u6A21\u5F0F\u6216\u7528\u540C\u5BBF\u4E3B `score-compare` \u5BF9\u7167\u4E0D\u540C\u6A21\u578B\u6863\u4F4D\u3002"
+      "\u534F\u8BAE\u8FB9\u754C\u63D0\u9192\uFF1A\u628A\u88F8 API \u534F\u8BAE\u6821\u51C6\u7684\u51BB\u7ED3\u9608\u503C\u76F4\u63A5\u5957\u5230\u5E26\u957F\u7CFB\u7EDF\u63D0\u793A\u8BCD\u7684 IDE/Agent \u5BBF\u4E3B\u7B54\u5377\u4E0A\uFF0C\u53EF\u80FD\u4EA7\u751F\u663E\u8457\u8BEF\u62D2\uFF1B\u53EA\u6709\u540C\u4E00\u5BBF\u4E3B\u5305\u88C5\u4E0B\u7684\u540C\u7AEF\u5BF9\u6BD4\uFF08`score-compare`\uFF09\u6216\u76F4\u63A5\u88F8 API \u6838\u9A8C\uFF08`check`\uFF09\u624D\u4E25\u683C\u6EE1\u8DB3\u540C\u5305\u88C5\u524D\u63D0\u3002",
+      "\u82E5\u9AD8\u5206\u543B\u5408\u6807\u79F0\u6A21\u578B\uFF1A\u5C5E\u4E8E\u5F3A\u6B63\u9762\u8BC1\u636E\uFF0C\u8BF4\u660E\u5373\u4F7F\u53E0\u52A0\u5BBF\u4E3B\u7CFB\u7EDF\u63D0\u793A\u8BCD\uFF0C\u6307\u7EB9\u4ECD\u7A33\u5B9A\u5339\u914D\u3002",
+      "\u82E5\u9AD8\u5206\u5F52\u56E0\u5230\u53E6\u4E00\u5B8C\u5168\u4E0D\u540C\u5BB6\u65CF/\u6863\u4F4D\u7684\u6A21\u578B\uFF08\u901A\u8FC7 ABG \u5F52\u56E0\u95E8\u9650\uFF09\uFF1A\u5C5E\u4E8E\u5F3A\u6362\u82AF\u6216\u964D\u7EA7\u4FE1\u53F7\uFF0C\u52A1\u5FC5\u7528\u88F8 API \u76F4\u8FDE `check` / `sig-check` \u590D\u6838\u540E\u518D\u4E0B\u7ED3\u8BBA\u3002",
+      "\u82E5\u5448\u504F\u79BB\u4E14\u5168\u5E93\u672A\u5F52\u56E0\uFF1A\u4E0D\u8981\u5B9A\u7F6A\u6362\u82AF\uFF0C\u4F18\u5148\u8003\u8651\u5BBF\u4E3B\u7CFB\u7EDF\u63D0\u793A\u8BCD\u3001\u9ED8\u8BA4\u6E29\u5EA6\u6216\u5185\u7F6E\u601D\u8003\u6863\u4F4D\u5F15\u8D77\u7684\u5305\u88C5\u504F\u79FB\uFF0C\u53EF\u52A0\u6D4B `stealth` \u6A21\u5F0F\u6216\u7528\u540C\u5BBF\u4E3B `score-compare` \u5BF9\u7167\u4E0D\u540C\u6A21\u578B\u6863\u4F4D\u3002"
     ],
     guidanceEn: [
       "Subagent self-audit composite match scores are computed purely from color distribution fusion, permutation confidence, excess dispersion, and ABG-Core gating\u2014channel telemetry (signatures, response IDs, tokens, prompt injection) is excluded because host subagents cannot read raw API telemetry.",
-      "Strong match to the claimed model is high-confidence positive evidence despite host system prompt overhead.",
-      "High-confidence attribution (passing the ABG gate) to a different family/tier is a strong substitution signal; confirm with direct API `check` / `sig-check`.",
-      "Moderate unattributed drift should NOT be treated as proven substitution by itself\u2014it often reflects host system prompt, tool definitions, temperature, or reasoning defaults. Cross-check with `stealth` mode or same-harness `score-compare`."
+      "Protocol boundary: applying raw-API-calibrated frozen thresholds to replies generated under a heavy IDE/agent system prompt violates same-wrapper enrollment and can produce false rejections; only same-harness `score-compare` or direct raw API `check` strictly satisfies same-wrapper parity.",
+      "Strong match to the claimed model is strong positive evidence despite host system prompt overhead.",
+      "High-confidence attribution (passing the ABG gate) to a different family/tier is a strong substitution signal; always confirm with direct raw-API `check` / `sig-check` before concluding.",
+      "Unattributed mismatch under a wrapped host must NOT be treated as proven substitution\u2014it frequently reflects host system prompts, tool definitions, temperature, or reasoning defaults. Cross-check with `stealth` mode or same-harness `score-compare`."
     ]
   };
 }
@@ -5678,14 +6036,15 @@ function ingestSubagentResponses(options) {
       planByKey.set(j.trialKey, j);
     }
   }
-  const claimed = options.claimedModel?.trim() || options.plan?.claimedModel || "self";
+  const claimed = options.claimedModel?.trim() || options.plan?.claimedModel?.trim() || "";
+  const targetSlug = claimed || "self";
   const samples = [];
   const seenKeys = /* @__PURE__ */ new Set();
   let explicitErrorCount = 0;
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
     if (!e || typeof e !== "object") continue;
-    const trialKey = (e.trialKey ?? e.trial_key ?? `subagent:${claimed}|unknown|en|T1.0|r${i + 1}`).trim();
+    const trialKey = (e.trialKey ?? e.trial_key ?? `subagent:${targetSlug}|unknown|en|T1.0|r${i + 1}`).trim();
     if (e.error) {
       explicitErrorCount++;
       seenKeys.add(trialKey);
@@ -5703,12 +6062,12 @@ function ingestSubagentResponses(options) {
       rep: planJob.rep
     } : inferTaskMetaFromKey(trialKey, e);
     const parsed = parseColorResponse(rawText, meta.format, reasoningText);
-    const reportedModel = (e.model ?? e.reported_model ?? claimed).trim() || claimed;
+    const reportedModel = (e.model ?? e.reported_model ?? claimed).trim() || null;
     const latencyMs = typeof e.latencyMs === "number" ? e.latencyMs : typeof e.latency_ms === "number" ? e.latency_ms : 0;
     samples.push({
       trial_key: trialKey,
       timestamp_utc: (/* @__PURE__ */ new Date()).toISOString(),
-      target_id: `subagent:${claimed}`,
+      target_id: `subagent:${targetSlug}`,
       protocol: sourceMode === "subagent_self_audit" ? "subagent-self" : "external",
       claimed_model: claimed,
       reported_model: reportedModel,
@@ -5759,7 +6118,13 @@ function ingestSubagentResponses(options) {
 
 // skills/modelprism/src/forensics/detectors.ts
 var B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-var LEAKED_CONTROL_TAG_RE = /(<\/?(?:thinking_mode|max_thinking_length|thinking|think|antThinking|reflection|reasoning|system|tool_call|function_calls)[^>]*>|<\|[a-z0-9_]+\|>|\[\/?INST\])/i;
+var LEAKED_CONTROL_TAG_RE2 = /(<\/?(?:thinking_mode|max_thinking_length|antThinking|system|tool_call|function_calls)[^>]*>|<\|[a-z0-9_]+\|>|\[\/?INST\])/i;
+var TRUNCATED_FINISH_REASONS2 = /* @__PURE__ */ new Set([
+  "length",
+  "max_tokens",
+  "max_output_tokens",
+  "incomplete"
+]);
 var INTERCEPT_SHORT_WORDS = /* @__PURE__ */ new Set(["pong", "ping", "ok", "okay", "hello", "hi", "test"]);
 var KNOWN_BRAND_COLORS = [
   { hex: "#D97757", brand: "Anthropic / Claude terracotta" },
@@ -5820,7 +6185,7 @@ function scanLeakedTagsAndRawAnomalies(ep) {
   for (const s of ep.samples) {
     const raw = (s.raw_text ?? "").trim();
     if (!raw) continue;
-    const tagMatch = LEAKED_CONTROL_TAG_RE.exec(raw);
+    const tagMatch = LEAKED_CONTROL_TAG_RE2.exec(raw);
     if (tagMatch) {
       leakedSamples.push({
         trialKey: s.trial_key,
@@ -5934,6 +6299,9 @@ function analyzeEndpointTokens(ep) {
   const arithmeticAnomalies = [];
   const rawToDiffs = /* @__PURE__ */ new Map();
   const cellInputMap = {};
+  const runHasSeparateReasoningBilling = ep.samples.some(
+    (s) => typeof s.usage?.output_tokens === "number" && typeof s.usage?.reasoning_tokens === "number" && Number.isFinite(s.usage.output_tokens) && Number.isFinite(s.usage.reasoning_tokens) && s.usage.reasoning_tokens > 0 && s.usage.output_tokens < s.usage.reasoning_tokens
+  );
   for (const s of ep.samples) {
     const u = s.usage;
     const inTok = typeof u?.input_tokens === "number" ? u.input_tokens : null;
@@ -5949,13 +6317,13 @@ function analyzeEndpointTokens(ep) {
       reas.push(reaTok);
       if (reaTok > 0) cotNonZeroCount++;
     }
-    if (outTok !== null && reaTok !== null) {
+    if (outTok !== null && reaTok !== null && outTok > reaTok && !runHasSeparateReasoningBilling) {
       const diff = outTok - reaTok;
       const raw = (s.raw_text ?? "").trim();
       const key = String(diff);
       if (s.format === "hex") {
         hexVisibleDist[key] = (hexVisibleDist[key] ?? 0) + 1;
-        if (s.parsed.status === "valid" && /^#[0-9a-fA-F]{6}$/.test(raw) && diff <= 2) {
+        if (s.parsed.status === "valid" && /^#[0-9a-fA-F]{6}$/.test(raw) && diff <= 1) {
           arithmeticAnomalies.push({
             trialKey: s.trial_key,
             responseId: s.response_id ?? null,
@@ -5968,7 +6336,7 @@ function analyzeEndpointTokens(ep) {
         }
       } else if (s.format === "rgb_triplet") {
         rgbVisibleDist[key] = (rgbVisibleDist[key] ?? 0) + 1;
-        if (s.parsed.status === "valid" && /^\d{1,3},\s*\d{1,3},\s*\d{1,3}$/.test(raw) && diff <= 3) {
+        if (s.parsed.status === "valid" && /^\d{1,3},\s*\d{1,3},\s*\d{1,3}$/.test(raw) && diff <= 2) {
           arithmeticAnomalies.push({
             trialKey: s.trial_key,
             responseId: s.response_id ?? null,
@@ -6022,12 +6390,12 @@ function analyzeEndpointTokens(ep) {
   if (arithmeticAnomalies.length > 0) {
     findings.push({
       id: `token_arithmetic:${ep.label}`,
-      severity: "hard_evidence",
+      severity: "note",
       category: "token_arithmetic",
       affectedModels: [ep.label],
-      title: `${ep.label} \u51FA\u73B0\u7269\u7406\u4E0A\u4E0D\u53EF\u80FD\u7684 Token \u7B97\u672F`,
-      observation: `${arithmeticAnomalies.length} \u6761\u6709\u6548\u8272\u503C\u6837\u672C\u7684 (output_tokens - reasoning_tokens) \u4EC5\u5269 1\u20133 \u4E2A\u53EF\u89C1 token\uFF08\u4F8B\u5982 "${arithmeticAnomalies[0].rawText}" \u62A5\u544A output=${arithmeticAnomalies[0].outputTokens}, reasoning=${arithmeticAnomalies[0].reasoningTokens}\uFF0C\u4EC5\u5269 ${arithmeticAnomalies[0].visibleDiff} token\uFF09\u3002`,
-      interpretation: "\u5B8C\u6574\u7684 7 \u5B57\u7B26 #RRGGBB \u6216 RGB \u4E09\u5143\u7EC4\u5728\u4E3B\u6D41 BPE \u5206\u8BCD\u5668\u4E0B\u81F3\u5C11\u9700\u8981 4\u20139 \u4E2A\u53EF\u89C1 token\u3002\u8FD9\u9AD8\u5EA6\u6307\u5411\u7F51\u5173/\u9006\u5411\u4EE3\u7406\u5728\u672C\u5730\u4F30\u7B97\u6216\u9519\u8BEF\u62C6\u5206\u4E86 usage\uFF08\u5982 Kiro \u9006\u5411\u4EE3\u7406\uFF09\uFF0C\u6216\u540E\u7AEF\u5E76\u975E\u6240\u5BA3\u79F0\u7684\u539F\u751F\u5B98\u65B9\u8BA1\u8D39\u901A\u9053\u3002",
+      title: `${ep.label} \u51FA\u73B0\u504F\u4F4E\u53EF\u89C1 Token \u5DEE\u503C\uFF08\u8BA1\u8D39\u53E3\u5F84\u8BCA\u65AD\u7EBF\u7D22\uFF09`,
+      observation: `${arithmeticAnomalies.length} \u6761\u6709\u6548\u8272\u503C\u6837\u672C\u7684 (output_tokens - reasoning_tokens) \u4EC5\u5269 1\u20132 \u4E2A\u53EF\u89C1 token\uFF08\u4F8B\u5982 "${arithmeticAnomalies[0].rawText}" \u62A5\u544A output=${arithmeticAnomalies[0].outputTokens}, reasoning=${arithmeticAnomalies[0].reasoningTokens}\uFF0C\u5DEE\u503C ${arithmeticAnomalies[0].visibleDiff} token\uFF09\u3002`,
+      interpretation: "\u90E8\u5206\u4E0A\u6E38\u4F9B\u5E94\u5546\u91C7\u7528\u4E0E\u6B63\u6587\u4E0D\u540C\u7684\u7EDF\u8BA1\u53E3\u5F84\u62C6\u5206 reasoning_tokens\uFF0C\u4E5F\u53EF\u80FD\u53CD\u6620\u4EE3\u7406\u5C42\u4F30\u7B97\u4E86 usage \u5B57\u6BB5\uFF1B\u672C\u9879\u4EC5\u4F5C\u4E3A\u8F85\u52A9\u8BA1\u8D39\u8BCA\u65AD\u7EBF\u7D22\uFF0C\u4E0D\u5355\u72EC\u4F5C\u4E3A\u6362\u82AF\u5B9A\u7F6A\u6216\u6263\u5206\u4F9D\u636E\u3002",
       evidenceSamples: arithmeticAnomalies.slice(0, 5).map((a) => ({
         trialKey: a.trialKey,
         responseId: a.responseId,
@@ -6035,6 +6403,48 @@ function analyzeEndpointTokens(ep) {
         detail: `out=${a.outputTokens}, rea=${a.reasoningTokens}, visible_diff=${a.visibleDiff}`
       }))
     });
+  }
+  const nonTruncSamples = ep.samples.filter((s) => {
+    const outTok = s.usage?.output_tokens;
+    if (typeof outTok !== "number" || !Number.isFinite(outTok) || outTok <= 0) return false;
+    const fr = (s.finish_reason ?? "").trim().toLowerCase();
+    return !TRUNCATED_FINISH_REASONS2.has(fr);
+  });
+  if (nonTruncSamples.length >= 12) {
+    const outCounts = /* @__PURE__ */ new Map();
+    for (const s of nonTruncSamples) {
+      const v = Math.round(s.usage.output_tokens);
+      outCounts.set(v, (outCounts.get(v) ?? 0) + 1);
+    }
+    const [topVal, topCount] = Array.from(outCounts.entries()).sort((a, b) => b[1] - a[1])[0];
+    if (topVal >= 32 && topCount / nonTruncSamples.length >= 0.9) {
+      const peggedSamples = nonTruncSamples.filter(
+        (s) => Math.round(s.usage.output_tokens) === topVal
+      );
+      const distinctRaws = new Set(
+        peggedSamples.map((s) => (s.raw_text ?? "").trim()).filter((txt) => txt.length > 0)
+      );
+      const explainedByReasoning = peggedSamples.filter(
+        (s) => typeof s.usage?.reasoning_tokens === "number" && s.usage.reasoning_tokens > 0
+      ).length;
+      if (distinctRaws.size >= 4 && explainedByReasoning / peggedSamples.length < 0.5) {
+        findings.push({
+          id: `constant_pegged_output_tokens:${ep.label}`,
+          severity: "strong_signal",
+          category: "token_arithmetic",
+          affectedModels: [ep.label],
+          title: `${ep.label} \u8F93\u51FA Token \u6052\u5B9A\u9501\u6B7B\u5728 ${topVal}\uFF08\u7591\u4F3C\u4F2A\u9020\u6216\u6309\u4E0A\u9650\u8BA1\u8D39\uFF09`,
+          observation: `${topCount}/${nonTruncSamples.length} \u6761\u672A\u622A\u65AD\u8C03\u7528\u5728\u4EA7\u51FA ${distinctRaws.size} \u79CD\u4E0D\u540C\u8272\u503C\u6587\u672C\u65F6\uFF0Cusage.output_tokens \u4E00\u5F8B\u4E0A\u62A5\u4E3A ${topVal}\uFF08\u4E14\u65E0\u5BF9\u5E94 reasoning_tokens\uFF09\u3002`,
+          interpretation: "\u771F\u5B9E\u6A21\u578B\u8F93\u51FA\u4E0D\u540C\u957F\u5EA6\u7684 Hex/RGB \u6587\u672C\u4E0D\u53EF\u80FD\u5168\u90E8\u6070\u597D\u6D88\u8017\u5B8C\u5168\u76F8\u540C\u7684\u504F\u9AD8\u8F93\u51FA Token\uFF1B\u8BE5\u7279\u5F81\u5F3A\u70C8\u6307\u5411\u4E2D\u8F6C\u7AD9\u6309 max_tokens \u56FA\u5B9A\u6263\u8D39\u6216\u4F2A\u9020\u4E86 usage \u8BA1\u8D39\u5B57\u6BB5\u3002",
+          evidenceSamples: peggedSamples.slice(0, 5).map((s) => ({
+            trialKey: s.trial_key,
+            responseId: s.response_id ?? null,
+            rawText: (s.raw_text ?? "").trim().slice(0, 120),
+            detail: `out=${s.usage?.output_tokens}, finish_reason=${s.finish_reason ?? "null"}`
+          }))
+        });
+      }
+    }
   }
   if (unstableRawVisibleTokens.length >= 3) {
     findings.push({
@@ -6235,15 +6645,15 @@ async function computePairwiseMatrix(endpoints, resolvedRefs, library, threshold
         suspectedSharedBackend
       });
       if (suspectedSharedBackend) {
-        const refCompareNote = referencePairStd ? `\u4F5C\u4E3A\u5BF9\u7167\uFF0C\u771F\u54C1\u5E93\u4E2D ${refA?.id} \u4E0E ${refB?.id} \u5DEE\u5F02\u6781\u5927\uFF08\u6807\u51C6\u6A21\u5F0F u=${referencePairStd.u?.toFixed(4) ?? "n/a"}, hybrid=${referencePairStd.h.toFixed(4)}\uFF09\u3002` : "";
+        const refCompareNote = referencePairStd ? `\u4F5C\u4E3A\u5BF9\u7167\uFF0C\u771F\u54C1\u5E93\u4E2D ${refA?.id} \u4E0E ${refB?.id} \u7684\u53C2\u8003\u8DDD\u79BB\u4E3A u=${referencePairStd.u?.toFixed(4) ?? "n/a"}, hybrid=${referencePairStd.h.toFixed(4)}\u3002` : "";
         findings.push({
           id: `duplicate_backend:${a.label}:${b.label}`,
-          severity: "hard_evidence",
+          severity: "strong_signal",
           category: "duplicate_backend",
           affectedModels: [a.label, b.label],
-          title: `${a.label} \u4E0E ${b.label} \u5B9E\u6D4B\u51E0\u4E4E\u5B8C\u5168\u540C\u5206\u5E03\uFF08\u6781\u7591\u4F3C\u6307\u5411\u540C\u4E00\u5E95\u5C42\u6A21\u578B\uFF09`,
-          observation: `\u4E24\u7AEF\u53E3\u5B9E\u6D4B\u8DDD\u79BB\u8FDC\u4F4E\u4E8E\u540C\u6A21\u578B\u9608\u503C\uFF08u=${uVal?.toFixed(4) ?? "n/a"} \u2264 ${tauMid.toFixed(4)}, hybrid=${(cmpSame.metrics?.hybrid ?? 0).toFixed(4)}, \u7F6E\u6362\u68C0\u9A8C p=${pVal?.toFixed(3) ?? "n/a"}\uFF09\uFF0C\u7EDF\u8BA1\u5B66\u4E0A\u65E0\u6CD5\u533A\u5206\u3002${refCompareNote}`,
-          interpretation: "\u5373\u4F7F\u6682\u4E0D\u5224\u65AD\u5E95\u5C42\u771F\u5B9E\u578B\u53F7\u662F\u4EC0\u4E48\uFF0C\u8FD9\u4E24\u4E2A\u5BF9\u5916\u5BA3\u79F0\u4E0D\u540C\u578B\u53F7\u7684\u63A5\u53E3\u51E0\u4E4E\u4E0D\u53EF\u80FD\u540C\u65F6\u4E3A\u5404\u81EA\u771F\u54C1\uFF0C\u6781\u53EF\u80FD\u88AB\u4E2D\u8F6C\u7AD9\u8DEF\u7531\u5230\u4E86\u540C\u4E00\u4E2A\u5E95\u5C42\u6A21\u578B\u3002"
+          title: `${a.label} \u4E0E ${b.label} \u5B9E\u6D4B\u989C\u8272\u5206\u5E03\u9AD8\u5EA6\u91CD\u53E0\uFF08\u7591\u4F3C\u6307\u5411\u540C\u4E00\u5E95\u5C42\u6A21\u578B\uFF09`,
+          observation: `\u4E24\u7AEF\u53E3\u5B9E\u6D4B\u8DDD\u79BB\u843D\u5165\u540C\u6A21\u578B\u95E8\u69DB\uFF08u=${uVal?.toFixed(4) ?? "n/a"} \u2264 ${tauMid.toFixed(4)}, hybrid=${(cmpSame.metrics?.hybrid ?? 0).toFixed(4)}, \u7F6E\u6362\u68C0\u9A8C p=${pVal?.toFixed(3) ?? "n/a"}\uFF09\u3002${refCompareNote}`,
+          interpretation: "\u540C\u7AD9\u4E24\u4E24\u67E5\u91CD\u5C5E\u4E8E\u5F3A\u4FE1\u53F7\u800C\u975E\u5355\u72EC\u5B9A\u7F6A\u786C\u8BC1\u636E\uFF08\u90E8\u5206\u540C\u5BB6\u65CF/\u540C\u5382\u5546\u4E0D\u540C\u6863\u4F4D\u6A21\u578B\u5728\u6709\u9650\u9884\u7B97\u4E0B\u4E5F\u5B58\u5728\u4E00\u5B9A\u8BEF\u62A5\u7387\uFF0C\u5982 GPT \u540C\u4EE3 base \u4E0E -pro \u53D8\u4F53\u5728\u7559\u51FA\u8BC4\u6D4B\u4E2D\u96BE\u4EE5\u4EC5\u51ED\u8272\u5F69\u5206\u5E03\u533A\u5206\uFF09\uFF1B\u5EFA\u8BAE\u7ED3\u5408\u54CD\u5E94\u5934/\u601D\u8003\u7B7E\u540D/Token \u53E3\u5F84\u4E0E\u66F4\u5927\u9884\u7B97\u8DE8\u7A97\u590D\u6838\u3002"
         });
       }
     }
@@ -6253,22 +6663,90 @@ async function computePairwiseMatrix(endpoints, resolvedRefs, library, threshold
 }
 
 // skills/modelprism/src/forensics/inputAdapter.ts
-function normalizeSamples(rawList) {
+function inferFormatFromTaskId(taskId) {
+  if (taskId.startsWith("rgb_")) return "rgb_triplet";
+  if (taskId.startsWith("word_")) return "single_word";
+  return "hex";
+}
+function hexToRgbString(hex) {
+  const m = /^#?([0-9a-fA-F]{6})$/.exec(hex.trim());
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return `${n >> 16 & 255},${n >> 8 & 255},${n & 255}`;
+}
+function normalizeSamples(rawList, defaultClaimedModel) {
   const out = [];
+  const tupleRepCounters = /* @__PURE__ */ new Map();
   for (const item of rawList) {
+    if (Array.isArray(item) && item.length >= 2 && typeof item[0] === "string") {
+      const taskId = item[0].trim();
+      if (!taskId) continue;
+      let lang = "en";
+      let rawVal = "";
+      let latencyMs = 0;
+      if (item.length >= 4 && typeof item[1] === "string" && typeof item[2] === "string") {
+        lang = item[1].trim() || "en";
+        rawVal = item[2].trim();
+        latencyMs = typeof item[3] === "number" && Number.isFinite(item[3]) ? item[3] : 0;
+      } else if (typeof item[1] === "string") {
+        rawVal = item[1].trim();
+        latencyMs = typeof item[2] === "number" && Number.isFinite(item[2]) ? item[2] : 0;
+      } else {
+        continue;
+      }
+      const format = inferFormatFromTaskId(taskId);
+      const normalizedRaw = format === "rgb_triplet" && /^#?[0-9a-fA-F]{6}$/.test(rawVal) ? hexToRgbString(rawVal) ?? rawVal : rawVal;
+      const cellKey = `${taskId}|${lang}`;
+      const rep = (tupleRepCounters.get(cellKey) ?? 0) + 1;
+      tupleRepCounters.set(cellKey, rep);
+      const claimed2 = defaultClaimedModel || "unknown";
+      const parsed2 = parseColorResponse(normalizedRaw, format, "");
+      out.push({
+        trial_key: `${claimed2}|${taskId}|${lang}|T1|r${rep}`,
+        timestamp_utc: (/* @__PURE__ */ new Date()).toISOString(),
+        target_id: `compact:${claimed2}`,
+        protocol: "unknown",
+        claimed_model: claimed2,
+        reported_model: null,
+        provider: "unknown",
+        task_id: taskId,
+        condition: taskId.startsWith("imp_") ? "implicit_ui" : "semantic_anchor",
+        format,
+        lang,
+        temperature: 1,
+        temperature_sent: null,
+        rep,
+        parity: rep % 2 === 1 ? "odd" : "even",
+        latency_ms: latencyMs,
+        response_id: null,
+        finish_reason: null,
+        usage: {
+          input_tokens: null,
+          output_tokens: null,
+          reasoning_tokens: null,
+          cached_tokens: null,
+          neurons: null
+        },
+        raw_text: normalizedRaw,
+        explicit_reasoning: "",
+        parsed: parsed2
+      });
+      continue;
+    }
     if (!item || typeof item !== "object") continue;
     const s = item;
     if (!s.task_id || !s.lang || !s.format) continue;
     const rawText = typeof s.raw_text === "string" ? s.raw_text : "";
     const explicitReasoning = typeof s.explicit_reasoning === "string" ? s.explicit_reasoning : "";
     const parsed = s.parsed && typeof s.parsed === "object" && typeof s.parsed.status === "string" ? s.parsed : parseColorResponse(rawText, s.format, explicitReasoning);
+    const claimed = s.claimed_model ?? defaultClaimedModel ?? "unknown";
     out.push({
-      trial_key: s.trial_key ?? `${s.claimed_model ?? "model"}|${s.task_id}|${s.lang}|T${s.temperature ?? 1}|r${s.rep ?? 1}`,
+      trial_key: s.trial_key ?? `${claimed}|${s.task_id}|${s.lang}|T${s.temperature ?? 1}|r${s.rep ?? 1}`,
       timestamp_utc: s.timestamp_utc ?? (/* @__PURE__ */ new Date()).toISOString(),
-      target_id: s.target_id ?? `${s.protocol ?? "unknown"}:${s.claimed_model ?? "unknown"}`,
+      target_id: s.target_id ?? `${s.protocol ?? "unknown"}:${claimed}`,
       protocol: s.protocol ?? "unknown",
-      claimed_model: s.claimed_model ?? "unknown",
-      reported_model: s.reported_model ?? s.claimed_model ?? "unknown",
+      claimed_model: claimed,
+      reported_model: s.reported_model ?? claimed,
       provider: s.provider ?? "unknown",
       task_id: s.task_id,
       condition: s.condition ?? (s.task_id.startsWith("imp_") ? "implicit_ui" : "semantic_anchor"),
@@ -6295,6 +6773,33 @@ function normalizeSamples(rawList) {
     });
   }
   return out;
+}
+function detectLegacySummaryOnlyExport(rawData) {
+  if (!rawData || typeof rawData !== "object" || Array.isArray(rawData)) return null;
+  const root = rawData;
+  if (!Array.isArray(root.outcomes) || root.outcomes.length === 0) return null;
+  const models = [];
+  let hasAnySamples = false;
+  let hasSummaryReports = false;
+  for (const rawOutcome of root.outcomes) {
+    if (!rawOutcome || typeof rawOutcome !== "object") continue;
+    const o = rawOutcome;
+    const stdRes = o.standardResult;
+    const stealthRes = o.stealthResult;
+    if (Array.isArray(stdRes?.samples) && stdRes.samples.length > 0 || Array.isArray(stealthRes?.samples) && stealthRes.samples.length > 0) {
+      hasAnySamples = true;
+    }
+    if (o.standardReport || o.stealthReport) {
+      hasSummaryReports = true;
+    }
+    if (typeof o.requestModelId === "string" && o.requestModelId) {
+      models.push(o.requestModelId);
+    }
+  }
+  if (!hasAnySamples && hasSummaryReports) {
+    return { outcomeCount: root.outcomes.length, models };
+  }
+  return null;
 }
 function extractEndpointSampleSets(rawData) {
   if (!rawData) return [];
@@ -6366,22 +6871,34 @@ function extractEndpointSampleSets(rawData) {
     const sets = [];
     const sA = Array.isArray(root.samplesA) ? normalizeSamples(root.samplesA) : [];
     const sB = Array.isArray(root.samplesB) ? normalizeSamples(root.samplesB) : [];
+    const rawLabelA = typeof root.labelA === "string" && root.labelA || sA[0]?.claimed_model || "endpoint-A";
+    const rawLabelB = typeof root.labelB === "string" && root.labelB || sB[0]?.claimed_model || "endpoint-B";
+    const sameLabel = sA.length > 0 && sB.length > 0 && rawLabelA === rawLabelB;
     if (sA.length > 0) {
-      const labelA = typeof root.labelA === "string" && root.labelA || sA[0]?.claimed_model || "endpoint-A";
-      sets.push({ label: labelA, claimedModel: sA[0]?.claimed_model || labelA, samples: sA });
+      sets.push({
+        label: sameLabel ? `${rawLabelA} [A]` : rawLabelA,
+        claimedModel: sA[0]?.claimed_model || rawLabelA,
+        samples: sA
+      });
     }
     if (sB.length > 0) {
-      const labelB = typeof root.labelB === "string" && root.labelB || sB[0]?.claimed_model || "endpoint-B";
-      sets.push({ label: labelB, claimedModel: sB[0]?.claimed_model || labelB, samples: sB });
+      sets.push({
+        label: sameLabel ? `${rawLabelB} [B]` : rawLabelB,
+        claimedModel: sB[0]?.claimed_model || rawLabelB,
+        samples: sB
+      });
     }
     if (sets.length > 0) return sets;
   }
   if (Array.isArray(root.samples)) {
-    const samples = normalizeSamples(root.samples);
+    const rep = root.report ?? null;
+    const explicitBlind = root.claimedModel === null || root.sourceMode === "subagent_self_audit" && (!root.claimedModel || root.claimedModel === "self");
+    const defaultClaimed = explicitBlind ? "" : typeof root.claimedModel === "string" && root.claimedModel || typeof root.claimed === "string" && root.claimed || typeof root.model === "string" && root.model || rep?.claimedModelInput || void 0;
+    const samples = normalizeSamples(root.samples, defaultClaimed);
     if (samples.length > 0) {
-      const rep = root.report ?? null;
-      const label = typeof root.model === "string" && root.model || typeof root.claimedModel === "string" && root.claimedModel || samples[0]?.claimed_model || "unknown";
-      const claimed = typeof root.claimedModel === "string" && root.claimedModel || rep?.claimedModelInput || label;
+      const sampleClaimed = samples[0]?.claimed_model && samples[0].claimed_model !== "unknown" && samples[0].claimed_model !== "self" ? samples[0].claimed_model : "";
+      const claimed = explicitBlind ? "" : defaultClaimed ?? sampleClaimed;
+      const label = typeof root.model === "string" && root.model || (typeof root.claimedModel === "string" && root.claimedModel && root.claimedModel !== "self" ? root.claimedModel : "") || typeof root.claimed === "string" && root.claimed || sampleClaimed || (root.sourceMode === "subagent_self_audit" ? "blind-self" : "unknown");
       return [
         {
           label,
@@ -6439,15 +6956,18 @@ function summarizeTopCellHexes(ep) {
 }
 function rankPureColorAgainstLibrary(ep, library, claimedRef) {
   const qMap = groupSamplesByCell(ep.samples, 1);
-  if (Object.keys(qMap).length < 2) {
+  const qKeys = Object.keys(qMap);
+  if (qKeys.length < 2) {
     return { claimedStd: null, claimedCot: null, topOverall: [], topSameVendor: [] };
   }
+  const hasImp = qKeys.some((k) => k.startsWith("imp_"));
+  const hasStd = qKeys.some((k) => !k.startsWith("imp_"));
   const rows = [];
   let claimedStd = null;
   let claimedCot = null;
   for (const m of library.models) {
     for (const profile of ["standard", "cot_low"]) {
-      const refCells = profile === "standard" ? m.cells : m.cotCells;
+      const refCells = hasImp && !hasStd ? profile === "standard" ? m.implicitCells : m.cotImplicitCells : hasImp && hasStd ? profile === "standard" ? { ...m.cells, ...m.implicitCells ?? {} } : m.cotCells || m.cotImplicitCells ? { ...m.cotCells ?? {}, ...m.cotImplicitCells ?? {} } : void 0 : profile === "standard" ? m.cells : m.cotCells;
       if (!refCells || Object.keys(refCells).length === 0) continue;
       const agg = computeAggregateDistance(qMap, toSummaryMap(refCells), {
         includeReasoningSideChannel: false
@@ -6515,20 +7035,49 @@ async function analyzeAuditForensics(options) {
       ...tokenAudit.findings,
       ...syntaxAudit.findings
     );
-    const excessDisp = verdict.attributionGate?.excessDispersion ?? 0;
-    const top1 = pureColor.topOverall[0];
-    const highDispersionUShrinkageRisk = Boolean(
-      excessDisp > 0.08 && top1 && top1.uRegClipped !== null && top1.uRegClipped < 0.06 && top1.hexJsd > 0.55 && top1.hybrid > 0.35 && (!refModel || top1.modelId !== refModel.id)
+    const qMap = groupSamplesByCell(ep.samples, 1);
+    const verdictTop = verdict.topCandidate;
+    const verdictExcessDisp = verdict.attributionGate?.excessDispersion ?? 0;
+    const verdictTopRisk = Boolean(
+      verdictExcessDisp > 0.08 && verdictTop && verdictTop.metrics.u_reg_clipped !== null && verdictTop.metrics.u_reg_clipped < 0.06 && verdictTop.metrics.hex_jsd > 0.55 && verdictTop.metrics.hybrid > 0.35 && (!refModel || verdictTop.modelId !== refModel.id)
     );
-    if (highDispersionUShrinkageRisk && top1) {
+    const pureTop = pureColor.topOverall[0] ?? null;
+    let pureTopOwnExcessDisp = null;
+    if (!verdictTopRisk && pureTop && (!verdictTop || pureTop.modelId !== verdictTop.modelId)) {
+      const pureModel = library.models.find((m) => m.id === pureTop.modelId);
+      if (pureModel) {
+        const qKeys = Object.keys(qMap);
+        const hasImp = qKeys.some((k) => k.startsWith("imp_"));
+        const hasStd = qKeys.some((k) => !k.startsWith("imp_"));
+        const pureRefCells = hasImp && !hasStd ? pureTop.profile === "standard" ? pureModel.implicitCells : pureModel.cotImplicitCells : hasImp && hasStd ? pureTop.profile === "standard" ? { ...pureModel.cells, ...pureModel.implicitCells ?? {} } : { ...pureModel.cotCells ?? {}, ...pureModel.cotImplicitCells ?? {} } : pureTop.profile === "standard" ? pureModel.cells : pureModel.cotCells;
+        if (pureRefCells) {
+          pureTopOwnExcessDisp = computeExcessDispersion(toSummaryMap(pureRefCells), qMap);
+        }
+      }
+    }
+    const pureTopRisk = Boolean(
+      !verdictTopRisk && pureTop && pureTopOwnExcessDisp !== null && pureTopOwnExcessDisp > 0.08 && pureTop.uRegClipped !== null && pureTop.uRegClipped < 0.06 && pureTop.hexJsd > 0.55 && pureTop.hybrid > 0.35 && (!refModel || pureTop.modelId !== refModel.id)
+    );
+    const highDispersionUShrinkageRisk = verdictTopRisk || pureTopRisk;
+    if (verdictTopRisk && verdictTop) {
       findings.push({
         id: `dispersion_guard:${ep.label}`,
         severity: "strong_signal",
         category: "dispersion_guard",
         affectedModels: [ep.label],
-        title: `${ep.label} \u8D85\u6563\u5EA6\u504F\u9AD8\uFF08\u0394=+${excessDisp.toFixed(3)}\uFF09\uFF0C\u8B66\u60D5\u65E0\u504F U \u8DDD\u79BB\u504F\u5C0F\u5F15\u53D1\u5047\u5F52\u56E0`,
-        observation: `\u867D\u7136\u5230 ${top1.modelId} \u7684\u65E0\u504F U \u8DDD\u79BB\u8F83\u5C0F\uFF08u=${top1.uRegClipped?.toFixed(4)}\uFF09\uFF0C\u4F46\u7CBE\u786E\u8272\u53F7\u6563\u5EA6\uFF08hex_jsd=${top1.hexJsd.toFixed(3)}\uFF09\u4E0E\u6DF7\u5408\u8DDD\u79BB\uFF08hybrid=${top1.hybrid.toFixed(4)}\uFF09\u4ECD\u8FDC\u8D85\u540C\u6A21\u578B\u95E8\u69DB\u3002`,
+        title: `${ep.label} \u8D85\u6563\u5EA6\u504F\u9AD8\uFF08\u0394=+${verdictExcessDisp.toFixed(3)}\uFF09\uFF0C\u8B66\u60D5\u65E0\u504F U \u8DDD\u79BB\u504F\u5C0F\u5F15\u53D1\u5047\u5F52\u56E0`,
+        observation: `\u867D\u7136\u5230\u4E3B\u5F52\u56E0 Top1 ${verdictTop.modelId} \u7684\u65E0\u504F U \u8DDD\u79BB\u8F83\u5C0F\uFF08u=${verdictTop.metrics.u_reg_clipped?.toFixed(4)}\uFF09\uFF0C\u4F46\u7CBE\u786E\u8272\u53F7\u6563\u5EA6\uFF08hex_jsd=${verdictTop.metrics.hex_jsd.toFixed(3)}\uFF09\u4E0E\u6DF7\u5408\u8DDD\u79BB\uFF08hybrid=${verdictTop.metrics.hybrid.toFixed(4)}\uFF09\u4ECD\u8FDC\u8D85\u540C\u6A21\u578B\u95E8\u69DB\u3002`,
         interpretation: "\u65E0\u504F U \u7EDF\u8BA1\u91CF\u4F1A\u51CF\u53BB\u7AEF\u70B9\u81EA\u8EAB\u7684\u5185\u90E8\u6563\u5EA6\uFF1B\u5F53\u540E\u7AEF\u6DF7\u6D41\u3001\u6E29\u5EA6\u8FC7\u9AD8\u6216\u5206\u5E03\u5F02\u5E38\u53D1\u6563\u65F6\uFF0CU \u503C\u4F1A\u88AB\u4EBA\u4E3A\u62C9\u4F4E\uFF0C\u4E0D\u53EF\u636E\u6B64\u5F3A\u884C\u5F52\u56E0\u4E3A\u8BE5\u5019\u9009\u6A21\u578B\u3002"
+      });
+    } else if (pureTopRisk && pureTop && pureTopOwnExcessDisp !== null) {
+      findings.push({
+        id: `dispersion_guard:${ep.label}`,
+        severity: "strong_signal",
+        category: "dispersion_guard",
+        affectedModels: [ep.label],
+        title: `${ep.label} \u72EC\u7ACB\u7EAF\u8272\u53E3\u5F84\u8D85\u6563\u5EA6\u504F\u9AD8\uFF08\u0394=+${pureTopOwnExcessDisp.toFixed(3)}\uFF09\uFF0C\u8B66\u60D5\u65E0\u504F U \u8DDD\u79BB\u504F\u5C0F\u5F15\u53D1\u5047\u5F52\u56E0`,
+        observation: `\u72EC\u7ACB\u7EAF\u8272\u80FD\u91CF\u6392\u540D\u699C\u9996\u4E3A ${pureTop.modelId}[${pureTop.profile}]\uFF08\u6CE8\u610F\uFF1A\u4E0E\u4E3B\u5F52\u56E0 Top1 ${verdictTop?.modelId ?? "\u65E0"} \u4E0D\u540C\u53E3\u5F84\uFF09\uFF1B\u867D\u7136\u5176\u65E0\u504F U \u8DDD\u79BB\u8F83\u5C0F\uFF08u=${pureTop.uRegClipped?.toFixed(4)}\uFF09\uFF0C\u4F46\u7CBE\u786E\u8272\u53F7\u6563\u5EA6\uFF08hex_jsd=${pureTop.hexJsd.toFixed(3)}\uFF09\u4E0E\u6DF7\u5408\u8DDD\u79BB\uFF08hybrid=${pureTop.hybrid.toFixed(4)}\uFF09\u4ECD\u8FDC\u8D85\u540C\u6A21\u578B\u95E8\u69DB\u3002`,
+        interpretation: "\u65E0\u504F U \u7EDF\u8BA1\u91CF\u4F1A\u51CF\u53BB\u7AEF\u70B9\u81EA\u8EAB\u7684\u5185\u90E8\u6563\u5EA6\uFF1B\u5F53\u91C7\u6837\u672C\u8EAB\u53D1\u6563\u6216\u4E0E\u8BE5\u5019\u9009\u57FA\u7EBF\u71B5\u5DEE\u8F83\u5927\u65F6\uFF0CU \u503C\u4F1A\u88AB\u4EBA\u4E3A\u62C9\u4F4E\uFF0C\u4E0D\u53EF\u636E\u6B64\u5F3A\u884C\u5F52\u56E0\u4E3A\u8BE5\u6A21\u578B\u3002"
       });
     }
     const latencies = ep.samples.map((s) => s.latency_ms).filter((v) => typeof v === "number" && v > 0).sort((a, b) => a - b);
@@ -6658,7 +7207,7 @@ function explainSigCheckPlain(res, locale = "zh-CN") {
   const isZh = locale === "zh-CN";
   if ("originalHttpStatus" in res) {
     if (res.status === "cryptographically_verified") {
-      return isZh ? "**\u5BC6\u7801\u5B66\u4E92\u9A8C\u901A\u8FC7**\uFF1AA \u7AEF\u751F\u6210\u7684\u601D\u8003\u7B7E\u540D\u539F\u6837\u7ED9 B \u7AEF\u53EF\u6B63\u5E38\u901A\u8FC7\uFF08HTTP 200\uFF09\uFF0C\u6539\u52A8 1 bit \u5373\u88AB B \u7AEF\u4E25\u683C\u62D2\u6536\uFF08HTTP 400\uFF09\uFF0C\u8BF4\u660E\u4E24\u7AEF\u540C\u5C5E\u771F\u54C1 Anthropic \u7B7E\u540D\u6821\u9A8C\u4F53\u7CFB\u3002" : "**Cryptographically verified**: Signature from A is accepted verbatim by B (200) and rejected when flipped by 1 bit (400).";
+      return isZh ? "**\u8DE8\u7AEF\u601D\u8003\u7B7E\u540D\u4E92\u9A8C\u901A\u8FC7**\uFF1AA \u7AEF\u751F\u6210\u7684\u601D\u8003\u7B7E\u540D\u539F\u6837\u7ED9 B \u7AEF\u53EF\u6B63\u5E38\u901A\u8FC7\uFF08HTTP 200\uFF09\uFF0C\u6539\u52A8 1 bit \u5373\u88AB B \u7AEF\u4E25\u683C\u62D2\u6536\uFF08HTTP 400\uFF09\uFF0C\u8BF4\u660E\u4E24\u7AEF\u5171\u7528\u540C\u4E00\u7B7E\u540D\u6821\u9A8C\u4F53\u7CFB\u3002" : "**Cross-endpoint signature verified**: Signature from A is accepted verbatim by B (200) and rejected when flipped by 1 bit (400), confirming shared signature validation.";
     }
     if (res.status === "verifier_not_strict") {
       return isZh ? "**\u7B7E\u540D\u6821\u9A8C\u88AB\u7ED5\u8FC7\uFF08\u5F3A\u5F02\u5E38\uFF09**\uFF1A\u628A\u601D\u8003\u7B7E\u540D\u6539\u574F 1 bit \u53D1\u7ED9\u9A8C\u8BC1\u7AEF\u4F9D\u7136\u653E\u884C\uFF08HTTP 200\uFF09\uFF0C\u8BF4\u660E\u9A8C\u8BC1\u7AEF\u5927\u6982\u7387\u5265\u79BB\u4E86\u5386\u53F2\u601D\u8003\u5757\u6216\u5E76\u975E\u539F\u751F Anthropic \u6821\u9A8C\u94FE\u8DEF\u3002" : "**Verifier not strict**: Verifier accepted a 1-bit corrupted signature (HTTP 200), indicating thinking blocks are stripped or not genuinely verified.";
@@ -6666,13 +7215,16 @@ function explainSigCheckPlain(res, locale = "zh-CN") {
     if (res.status === "rejected_by_verifier") {
       return isZh ? "**\u539F\u6837\u7B7E\u540D\u88AB\u62D2\u6536**\uFF1AA \u7AEF\u4EA7\u51FA\u7684\u7B7E\u540D\u65E0\u6CD5\u901A\u8FC7 B \u7AEF\u6821\u9A8C\uFF0C\u53EF\u80FD\u5E76\u975E\u540C\u4E00\u5B98\u65B9\u4F53\u7CFB\u6216\u5176\u4E2D\u4E00\u65B9\u4F2A\u9020\u4E86\u7B7E\u540D\u3002" : "**Original signature rejected**: Signature from A failed verification on B.";
     }
-    return isZh ? `**\u672A\u80FD\u5B8C\u6210\u5BC6\u7801\u5B66\u4E92\u9A8C\uFF08${res.status}\uFF09**\uFF1A${res.detail}` : `**Cross-signature check inconclusive (${res.status})**: ${res.detail}`;
+    return isZh ? `**\u672A\u80FD\u5B8C\u6210\u7B7E\u540D\u4E92\u9A8C\uFF08${res.status}\uFF09**\uFF1A${res.detail}` : `**Cross-signature check inconclusive (${res.status})**: ${res.detail}`;
   }
   if (res.status === "verified_strict") {
-    return isZh ? `**\u5BC6\u7801\u5B66\u7B7E\u540D\u81EA\u9A8C\u901A\u8FC7\uFF08\u6781\u5F3A\u5B98\u65B9\u771F\u54C1\u8BC1\u636E\uFF09**\uFF1A\u7AEF\u70B9\u8FD4\u56DE\u4E86\u539F\u751F Protobuf \u601D\u8003\u7B7E\u540D\uFF08${res.signatureLen} \u5B57\u7B26\uFF09\uFF0C\u4E14\u4EFB\u610F\u7FFB\u8F6C 1 bit \u56DE\u4F20\u540E\u88AB\u4E25\u683C\u62D2\u6536\uFF08HTTP ${res.tamperHttpStatus}\uFF09\u3002` : `**Cryptographically verified genuine**: Returned native Protobuf thinking signature (${res.signatureLen} chars) and rejected 1-bit tampering (HTTP ${res.tamperHttpStatus}).`;
+    return isZh ? `**\u601D\u8003\u7B7E\u540D\u81EA\u68C0\u901A\u8FC7\uFF08\u5BF9\u7167\u7EC4 ${res.controlHttpStatus ?? 200} + \u7BE1\u6539\u7EC4 ${res.tamperHttpStatus}\uFF09**\uFF1A\u7AEF\u70B9\u8FD4\u56DE\u539F\u751F Protobuf \u601D\u8003\u7B7E\u540D\uFF08${res.signatureLen} \u5B57\u7B26\uFF09\uFF0C\u539F\u6837\u56DE\u4F20\u901A\u8FC7\uFF08HTTP ${res.controlHttpStatus ?? 200}\uFF09\uFF0C\u4EFB\u610F\u7FFB\u8F6C 1 bit \u540E\u88AB\u4E25\u683C\u62D2\u6536\uFF08HTTP ${res.tamperHttpStatus}\uFF09\u3002\u6CE8\u610F\uFF1A\u5355\u7AEF\u81EA\u68C0\u65E0\u6CD5\u6392\u9664\u4E2D\u8F6C\u81EA\u7B7E\u81EA\u9A8C\uFF0C\u786E\u8BA4\u5B98\u65B9\u540C\u6E90\u9700\u4E0E\u53EF\u4FE1\u5B98\u65B9\u7AEF\u505A\u8DE8\u7AEF\u4E92\u9A8C\u3002` : `**Thinking signature self-check passed (control ${res.controlHttpStatus ?? 200}, tamper ${res.tamperHttpStatus})**: Returned a native Protobuf signature (${res.signatureLen} chars), accepted unmodified replay (HTTP ${res.controlHttpStatus ?? 200}), and rejected 1-bit tampering (HTTP ${res.tamperHttpStatus}). Note: single-endpoint checks cannot rule out self-signed relays; cross-verify against a trusted official endpoint to confirm shared keys.`;
+  }
+  if (res.status === "control_rejected") {
+    return isZh ? `**\u5BF9\u7167\u7EC4\u672A\u901A\u8FC7\uFF08HTTP ${res.controlHttpStatus}\uFF09**\uFF1A\u7AEF\u70B9\u8FDE\u81EA\u8EAB\u539F\u6837\u601D\u8003\u5757\u56DE\u4F20\u4E5F\u62D2\u6536\uFF0C\u8BF4\u660E\u8BE5\u7F51\u5173\u4E0D\u652F\u6301\u591A\u8F6E\u5386\u53F2\u601D\u8003\u7B7E\u540D\u56DE\u4F20\uFF0C\u65E0\u6CD5\u5B8C\u6210 1-bit \u9A8C\u7B7E\u3002` : `**Control turn rejected (HTTP ${res.controlHttpStatus})**: Endpoint rejected its own unmodified thinking block; multi-turn thinking signature replay is unsupported.`;
   }
   if (res.status === "ignored_by_proxy") {
-    return isZh ? `**\u7B7E\u540D\u88AB\u4EE3\u7406\u5FFD\u7565/\u653E\u884C\uFF08\u9AD8\u98CE\u9669\uFF09**\uFF1A\u628A\u601D\u8003\u7B7E\u540D\u7BE1\u6539 1 bit \u56DE\u4F20\u4ECD\u8FD4\u56DE HTTP ${res.tamperHttpStatus}\uFF0C\u8FD9\u662F\u7B2C\u4E09\u65B9\u4E2D\u8F6C\u5265\u79BB\u601D\u8003\u5757\u6216\u9006\u5411\u4EE3\u7406\u7684\u5178\u578B\u8868\u73B0\u3002` : `**Signature ignored by proxy**: 1-bit tampered signature still returned HTTP ${res.tamperHttpStatus}.`;
+    return isZh ? `**\u7B7E\u540D\u88AB\u4EE3\u7406\u5FFD\u7565/\u653E\u884C\uFF08\u9AD8\u98CE\u9669\uFF09**\uFF1A\u539F\u6837\u4E0E\u7BE1\u6539 1 bit \u7684\u601D\u8003\u7B7E\u540D\u56DE\u4F20\u5747\u8FD4\u56DE HTTP ${res.tamperHttpStatus}\uFF0C\u8FD9\u662F\u7B2C\u4E09\u65B9\u4E2D\u8F6C\u5265\u79BB\u601D\u8003\u5757\u6216\u9006\u5411\u4EE3\u7406\u7684\u5178\u578B\u8868\u73B0\u3002` : `**Signature ignored by proxy**: Both unmodified and 1-bit tampered signatures returned HTTP ${res.tamperHttpStatus}.`;
   }
   if (res.status === "forged_uuid_signature") {
     return isZh ? "**\u68C0\u6D4B\u5230\u4F2A\u9020 UUID \u601D\u8003\u7B7E\u540D\uFF08\u94C1\u8BC1\uFF09**\uFF1A\u8FD4\u56DE\u4E86 UUID \u683C\u5F0F\u7684\u5047\u7B7E\u540D\u800C\u975E Anthropic \u539F\u751F Protobuf \u7B7E\u540D\u3002" : "**Forged UUID thinking signature detected**: Returned a synthetic UUID instead of Anthropic Protobuf signature.";
@@ -6972,6 +7524,8 @@ async function generateSubagentAuditPlan(options = {}) {
   }));
   const modeDescZh = spec.suite === "implicit_css" ? "\u9690\u5F0F\u524D\u7AEF CSS \u914D\u8272\u6A21\u5F0F\uFF08\u6297\u7F16\u7801\u52A9\u624B\u7CFB\u7EDF\u63D0\u793A\u8BCD\u5E72\u6270\uFF0C\u8986\u76D6 210/221 \u4E3B\u6D41\u6A21\u578B\uFF09" : "\u6807\u51C6\u8272\u5F69\u6307\u7EB9\u6A21\u5F0F\uFF08\u8986\u76D6\u5168\u5E93 221 \u4E2A\u6A21\u578B\uFF09";
   const modeDescEn = spec.suite === "implicit_css" ? "Stealth implicit CSS mode (resilient to coding-agent system prompt bias, covers 210/221 models)" : "Standard color fingerprint mode (covers all 221 models in library)";
+  const outputNoteZh = spec.suite === "implicit_css" ? "\u90E8\u5206\u7F16\u7801\u52A9\u624B\u5B50\u4EE3\u7406\u5728\u8F93\u51FA CSS \u4EE3\u7801\u65F6\u53EF\u80FD\u9644\u5E26\u7B80\u77ED\u8BF4\u660E\u6587\u5B57" : "\u6BCF\u9898\u8F93\u51FA\u6781\u77ED";
+  const outputNoteEn = spec.suite === "implicit_css" ? "coding subagents may occasionally include brief explanations alongside CSS snippets" : "each reply is tiny";
   return {
     schemaVersion: "1.0.0",
     createdAt: (/* @__PURE__ */ new Date()).toISOString(),
@@ -6983,8 +7537,8 @@ async function generateSubagentAuditPlan(options = {}) {
     totalCalls: jobs.length,
     recommendedConcurrency: Math.min(6, Math.max(1, jobs.length)),
     budgetDisclosure: {
-      zhCN: `\u672C\u6B21\u81EA\u68C0\u5C06\u62C9\u8D77 ${jobs.length} \u4E2A\u72EC\u7ACB\u7A7A\u767D\u4E0A\u4E0B\u6587\u7684\u5B50\u4EE3\u7406\uFF08${modeDescZh}\uFF09\uFF0C\u6BCF\u9898\u8F93\u51FA\u6781\u77ED\uFF0C\u4F46\u6BCF\u6B21\u5B50\u4EE3\u7406\u542F\u52A8\u90FD\u4F1A\u9644\u5E26\u5F53\u524D\u5BBF\u4E3B\u673A\u7684\u7CFB\u7EDF\u63D0\u793A\u8BCD\u8F93\u5165 Token\uFF0C\u4F1A\u6D88\u8017\u5F53\u524D\u4F1A\u8BDD/\u5BBF\u4E3B\u989D\u5EA6\u3002`,
-      enUS: `This self-audit will launch ${jobs.length} fresh, isolated subagents (${modeDescEn}). Each reply is tiny, but every subagent startup carries the host harness system prompt input tokens and consumes host quota.`
+      zhCN: `\u672C\u6B21\u81EA\u68C0\u5C06\u62C9\u8D77 ${jobs.length} \u4E2A\u72EC\u7ACB\u7A7A\u767D\u4E0A\u4E0B\u6587\u7684\u5B50\u4EE3\u7406\uFF08${modeDescZh}\uFF09\uFF0C${outputNoteZh}\uFF0C\u4E14\u6BCF\u6B21\u5B50\u4EE3\u7406\u542F\u52A8\u90FD\u4F1A\u9644\u5E26\u5F53\u524D\u5BBF\u4E3B\u673A\u7684\u7CFB\u7EDF\u63D0\u793A\u8BCD\u8F93\u5165 Token\uFF0C\u4F1A\u6D88\u8017\u5F53\u524D\u4F1A\u8BDD/\u5BBF\u4E3B\u989D\u5EA6\u3002`,
+      enUS: `This self-audit will launch ${jobs.length} fresh, isolated subagents (${modeDescEn}); ${outputNoteEn}, and every subagent startup carries the host harness system prompt input tokens and consumes host quota.`
     },
     isolationRules: [
       "Dispatch strictly 1 probe per fresh isolated subagent (never batch multiple probes into one subagent conversation).",
@@ -7129,10 +7683,6 @@ function resolveApiKey(args, options = {}) {
     }
     return fromNamedEnv;
   }
-  for (const envVar of defaultEnvVars) {
-    const fromDefaultEnv = process.env[envVar]?.trim();
-    if (fromDefaultEnv) return fromDefaultEnv;
-  }
   const keyFile = getStringFlag(args, fileFlag);
   if (keyFile) {
     const content = readFileSync3(resolve3(keyFile), "utf8").trim();
@@ -7142,7 +7692,14 @@ function resolveApiKey(args, options = {}) {
     return content;
   }
   const direct = getStringFlag(args, directFlag);
-  return direct || void 0;
+  if (direct) {
+    return direct;
+  }
+  for (const envVar of defaultEnvVars) {
+    const fromDefaultEnv = process.env[envVar]?.trim();
+    if (fromDefaultEnv) return fromDefaultEnv;
+  }
+  return void 0;
 }
 function parseHeaderFlags(rawHeaders) {
   if (!rawHeaders || rawHeaders.length === 0) return void 0;
@@ -7795,11 +8352,16 @@ async function runCli(argv) {
       const labelA = getStringFlag(args, "label-a") ?? modelA;
       const labelB = getStringFlag(args, "label-b") ?? modelB;
       const [promptsBattery, thresholds] = await Promise.all([loadPrompts(), loadThresholds()]);
-      logProgress(quiet, `Comparing A=${labelA} vs B=${labelB} (${preset}, mode=${compareMode})...`);
+      const crossDeepOverrides = compareMode === "cross_provider" && preset === "deep" ? { languages: ["en", "zh"], repsT1: 6 } : {};
+      logProgress(
+        quiet,
+        `Comparing A=${labelA} vs B=${labelB} (${preset}${compareMode === "cross_provider" && preset === "deep" ? " 20x6" : ""}, mode=${compareMode})...`
+      );
       const [resA, resB] = await Promise.all([
         collectProbes({
           target: { baseUrl: baseUrlA, apiKey: apiKeyA, model: modelA, protocol: protoA, extraHeaders: headersA },
           preset,
+          ...crossDeepOverrides,
           concurrency,
           timeoutMs,
           promptsBattery,
@@ -7809,6 +8371,7 @@ async function runCli(argv) {
         collectProbes({
           target: { baseUrl: baseUrlB, apiKey: apiKeyB, model: modelB, protocol: protoB, extraHeaders: headersB },
           preset,
+          ...crossDeepOverrides,
           concurrency,
           timeoutMs,
           promptsBattery,
@@ -7892,13 +8455,15 @@ async function runCli(argv) {
           defaultEnvVars: ["MODELPRISM_API_KEY_B", "MODELPRISM_API_KEY"]
         });
         const peerHeaders = parseHeaderFlags(args.multiFlags["header-b"] ?? args.multiFlags.header);
-        const secrets2 = collectCliSecrets([apiKey, peerKey], [extraHeaders, peerHeaders]);
+        const samePeerOrigin = !peerBaseUrl || peerBaseUrl.trim() === baseUrl.trim();
+        const resolvedPeerKey = peerKey ?? (samePeerOrigin ? apiKey : void 0);
+        const secrets2 = collectCliSecrets([apiKey, resolvedPeerKey], [extraHeaders, peerHeaders]);
         logProgress(quiet, `Running cross-endpoint 1-bit signature check...`);
         const res2 = await crossVerifyThinkingSignature(
           { baseUrl, apiKey, model, protocol: "anthropic-messages", extraHeaders },
           {
             baseUrl: peerBaseUrl ?? baseUrl,
-            apiKey: peerKey ?? apiKey,
+            apiKey: resolvedPeerKey,
             model: peerModel ?? model,
             protocol: "anthropic-messages",
             extraHeaders: peerHeaders
@@ -7944,15 +8509,24 @@ async function runCli(argv) {
       const rawJson = JSON.parse(readFileSync4(resolve4(inputPath), "utf8"));
       const endpoints = extractEndpointSampleSets(rawJson);
       if (endpoints.length === 0) {
+        const legacy = detectLegacySummaryOnlyExport(rawJson);
+        if (legacy) {
+          throw new Error(
+            `Legacy summary-only Easy Mode export detected (${legacy.outcomeCount} outcome(s): ${legacy.models.join(", ") || "unknown"}), which omits raw per-call samples[]. Re-export from ModelPrism >= v1.4 to run offline deep forensics.`
+          );
+        }
         throw new Error(`No recognizable ProbeSample sets found in "${inputPath}".`);
       }
       const { library } = await loadMergedReferenceLibrary(baselinesFile);
       logProgress(quiet, `Running offline deep forensics on ${endpoints.length} endpoint(s) from ${inputPath}...`);
+      const importedSourceMode = rawJson && typeof rawJson === "object" && rawJson.sourceMode === "subagent_self_audit" ? "subagent_self_audit" : "offline_import";
+      const importedHarness = rawJson && typeof rawJson === "object" && typeof rawJson.harness === "string" ? rawJson.harness : null;
       const forensics = await analyzeAuditForensics({
         endpoints,
         library,
         locale,
-        sourceMode: "offline_import"
+        sourceMode: importedSourceMode,
+        harness: importedHarness
       });
       let reportMdAbs;
       if (reportMdPath) {
@@ -8017,11 +8591,14 @@ async function runCli(argv) {
           failedCalls += prevExtracted[0].failedCalls ?? 0;
         }
       }
-      const claimedModel = claimedArg ?? samples[0]?.claimed_model ?? "self";
+      const rawClaimed = claimedArg ?? (samples[0]?.claimed_model !== "self" ? samples[0]?.claimed_model : void 0);
+      const claimedModel = rawClaimed?.trim() ?? "";
+      const isBlindRun = claimedModel.length === 0;
+      const displayLabel = isBlindRun ? sourceMode === "subagent_self_audit" ? "blind-self" : "blind-target" : claimedModel;
       const forensics = await analyzeAuditForensics({
         endpoints: [
           {
-            label: claimedModel,
+            label: displayLabel,
             claimedModel,
             samples,
             plannedCalls,
@@ -8038,7 +8615,7 @@ async function runCli(argv) {
       let reportMdAbs;
       if (reportMdPath) {
         const md = renderForensicsMarkdownReport({
-          title: sourceMode === "subagent_self_audit" ? `ModelPrism \u5BBF\u4E3B\u673A Subagent \u81EA\u68C0\u62A5\u544A\uFF08\u6807\u79F0\uFF1A${claimedModel}\uFF09` : `ModelPrism \u79BB\u7EBF\u8BC4\u5206\u62A5\u544A\uFF08${claimedModel}\uFF09`,
+          title: sourceMode === "subagent_self_audit" ? isBlindRun ? "ModelPrism \u5BBF\u4E3B\u673A Subagent \u76F2\u6D4B\u81EA\u68C0\u62A5\u544A" : `ModelPrism \u5BBF\u4E3B\u673A Subagent \u81EA\u68C0\u62A5\u544A\uFF08\u6807\u79F0\uFF1A${claimedModel}\uFF09` : isBlindRun ? "ModelPrism \u79BB\u7EBF\u76F2\u6D4B\u8BC4\u5206\u62A5\u544A" : `ModelPrism \u79BB\u7EBF\u8BC4\u5206\u62A5\u544A\uFF08${claimedModel}\uFF09`,
           forensics,
           locale
         });
@@ -8049,7 +8626,7 @@ async function runCli(argv) {
         command: "score",
         sourceMode,
         harness,
-        claimedModel,
+        claimedModel: isBlindRun ? null : claimedModel,
         plannedCalls,
         failedCalls,
         missingTrialKeysCount: ingested.missingTrialKeys.length,
@@ -8140,6 +8717,15 @@ async function runCli(argv) {
         if (!id) throw new Error("library show requires --id <modelId>");
         const found = resolveReferenceModel(library, id);
         if (!found) throw new Error(`Model not found in reference library: ${id}`);
+        const swatchExclusivity = {};
+        for (const hex of found.signatureSwatches ?? []) {
+          const upper = hex.toUpperCase();
+          let count = 0;
+          for (const m of library.models) {
+            if ((m.signatureSwatches ?? []).some((s) => s.toUpperCase() === upper)) count++;
+          }
+          swatchExclusivity[upper] = { modelCount: count, librarySize: library.models.length };
+        }
         writeJsonOutput(
           {
             ok: true,
@@ -8157,7 +8743,8 @@ async function runCli(argv) {
               hasImplicitCanary: Boolean(
                 found.implicitCells && Object.keys(found.implicitCells).length > 0
               ),
-              signatureSwatches: found.signatureSwatches
+              signatureSwatches: found.signatureSwatches,
+              swatchExclusivity
             }
           },
           []

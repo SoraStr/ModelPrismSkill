@@ -119,6 +119,15 @@ export async function generateSubagentAuditPlan(options: {
       ? "Stealth implicit CSS mode (resilient to coding-agent system prompt bias, covers 210/221 models)"
       : "Standard color fingerprint mode (covers all 221 models in library)";
 
+  const outputNoteZh =
+    spec.suite === "implicit_css"
+      ? "部分编码助手子代理在输出 CSS 代码时可能附带简短说明文字"
+      : "每题输出极短";
+  const outputNoteEn =
+    spec.suite === "implicit_css"
+      ? "coding subagents may occasionally include brief explanations alongside CSS snippets"
+      : "each reply is tiny";
+
   return {
     schemaVersion: "1.0.0",
     createdAt: new Date().toISOString(),
@@ -130,8 +139,8 @@ export async function generateSubagentAuditPlan(options: {
     totalCalls: jobs.length,
     recommendedConcurrency: Math.min(6, Math.max(1, jobs.length)),
     budgetDisclosure: {
-      zhCN: `本次自检将拉起 ${jobs.length} 个独立空白上下文的子代理（${modeDescZh}），每题输出极短，但每次子代理启动都会附带当前宿主机的系统提示词输入 Token，会消耗当前会话/宿主额度。`,
-      enUS: `This self-audit will launch ${jobs.length} fresh, isolated subagents (${modeDescEn}). Each reply is tiny, but every subagent startup carries the host harness system prompt input tokens and consumes host quota.`,
+      zhCN: `本次自检将拉起 ${jobs.length} 个独立空白上下文的子代理（${modeDescZh}），${outputNoteZh}，且每次子代理启动都会附带当前宿主机的系统提示词输入 Token，会消耗当前会话/宿主额度。`,
+      enUS: `This self-audit will launch ${jobs.length} fresh, isolated subagents (${modeDescEn}); ${outputNoteEn}, and every subagent startup carries the host harness system prompt input tokens and consumes host quota.`,
     },
     isolationRules: [
       "Dispatch strictly 1 probe per fresh isolated subagent (never batch multiple probes into one subagent conversation).",

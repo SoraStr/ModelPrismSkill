@@ -100,19 +100,21 @@ export function buildSelfAuditCaveat(
   return {
     sourceMode,
     harness: harnessLabel,
-    summaryZh: `本次结果通过宿主机独立子代理采样得出${harnessSuffixZh}。子代理会继承宿主机内置的系统提示词、工具声明与默认采样温度，因此可能引入一定程度的色彩偏移。`,
-    summaryEn: `These results were collected via fresh isolated subagents inside the host harness${harnessSuffixEn}. Because subagents inherit the host's built-in system prompt, tool declarations, and default sampling temperature, moderate color shift can occur.`,
+    summaryZh: `本次结果通过宿主机独立子代理采样得出${harnessSuffixZh}。请注意方法学边界：参考库与冻结阈值均在干净裸 API 协议下校准，而子代理会继承宿主机内置系统提示词、工具声明与默认采样温度（HuePrint 论文要求录入与审计走同一系统包装），因此仅基于宿主包装下的未归因偏离不能证明模型被替换。`,
+    summaryEn: `These results were collected via fresh isolated subagents inside the host harness${harnessSuffixEn}. Methodological boundary: reference baselines and frozen thresholds are calibrated under clean raw API calls, whereas subagents inherit the host's built-in system prompt, tool declarations, and default sampling temperature (the HuePrint protocol requires enrollment and auditing under the same system wrapper); therefore an unattributed mismatch under a wrapped harness does NOT by itself prove model substitution.`,
     guidanceZh: [
       "子代理自检的综合匹配度仅基于色彩分布融合、置换检验、散度与 ABG 归因门限计算，已自动排除思考签名、response_id、Token 与提示词注入等渠道遥测项（宿主机子代理无法读取底层接口遥测）。",
-      "若高分吻合标称模型：属于极强正面证据，说明即使叠加宿主系统提示词，指纹仍稳定匹配。",
-      "若高分归因到另一完全不同家族/档位的模型（通过 ABG 归因门限）：属于强换芯或降级信号，建议用 API 直连 `check` / `sig-check` 复核。",
-      "若仅呈轻中度偏离且全库未归因：不要草率定罪换芯，优先考虑宿主长系统提示词、默认温度或内置思考档位引起的偏移，可加测 `stealth` 模式或用同宿主 `score-compare` 对照不同模型档位。",
+      "协议边界提醒：把裸 API 协议校准的冻结阈值直接套到带长系统提示词的 IDE/Agent 宿主答卷上，可能产生显著误拒；只有同一宿主包装下的同端对比（`score-compare`）或直接裸 API 核验（`check`）才严格满足同包装前提。",
+      "若高分吻合标称模型：属于强正面证据，说明即使叠加宿主系统提示词，指纹仍稳定匹配。",
+      "若高分归因到另一完全不同家族/档位的模型（通过 ABG 归因门限）：属于强换芯或降级信号，务必用裸 API 直连 `check` / `sig-check` 复核后再下结论。",
+      "若呈偏离且全库未归因：不要定罪换芯，优先考虑宿主系统提示词、默认温度或内置思考档位引起的包装偏移，可加测 `stealth` 模式或用同宿主 `score-compare` 对照不同模型档位。",
     ],
     guidanceEn: [
       "Subagent self-audit composite match scores are computed purely from color distribution fusion, permutation confidence, excess dispersion, and ABG-Core gating—channel telemetry (signatures, response IDs, tokens, prompt injection) is excluded because host subagents cannot read raw API telemetry.",
-      "Strong match to the claimed model is high-confidence positive evidence despite host system prompt overhead.",
-      "High-confidence attribution (passing the ABG gate) to a different family/tier is a strong substitution signal; confirm with direct API `check` / `sig-check`.",
-      "Moderate unattributed drift should NOT be treated as proven substitution by itself—it often reflects host system prompt, tool definitions, temperature, or reasoning defaults. Cross-check with `stealth` mode or same-harness `score-compare`.",
+      "Protocol boundary: applying raw-API-calibrated frozen thresholds to replies generated under a heavy IDE/agent system prompt violates same-wrapper enrollment and can produce false rejections; only same-harness `score-compare` or direct raw API `check` strictly satisfies same-wrapper parity.",
+      "Strong match to the claimed model is strong positive evidence despite host system prompt overhead.",
+      "High-confidence attribution (passing the ABG gate) to a different family/tier is a strong substitution signal; always confirm with direct raw-API `check` / `sig-check` before concluding.",
+      "Unattributed mismatch under a wrapped host must NOT be treated as proven substitution—it frequently reflects host system prompts, tool definitions, temperature, or reasoning defaults. Cross-check with `stealth` mode or same-harness `score-compare`.",
     ],
   };
 }
@@ -167,7 +169,8 @@ export function ingestSubagentResponses(options: {
     }
   }
 
-  const claimed = options.claimedModel?.trim() || options.plan?.claimedModel || "self";
+  const claimed = options.claimedModel?.trim() || options.plan?.claimedModel?.trim() || "";
+  const targetSlug = claimed || "self";
   const samples: ProbeSample[] = [];
   const seenKeys = new Set<string>();
   let explicitErrorCount = 0;
@@ -175,7 +178,7 @@ export function ingestSubagentResponses(options: {
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
     if (!e || typeof e !== "object") continue;
-    const trialKey = (e.trialKey ?? e.trial_key ?? `subagent:${claimed}|unknown|en|T1.0|r${i + 1}`).trim();
+    const trialKey = (e.trialKey ?? e.trial_key ?? `subagent:${targetSlug}|unknown|en|T1.0|r${i + 1}`).trim();
     if (e.error) {
       explicitErrorCount++;
       seenKeys.add(trialKey);
@@ -197,7 +200,7 @@ export function ingestSubagentResponses(options: {
       : inferTaskMetaFromKey(trialKey, e);
 
     const parsed = parseColorResponse(rawText, meta.format, reasoningText);
-    const reportedModel = (e.model ?? e.reported_model ?? claimed).trim() || claimed;
+    const reportedModel = (e.model ?? e.reported_model ?? claimed).trim() || null;
     const latencyMs =
       typeof e.latencyMs === "number"
         ? e.latencyMs
@@ -208,7 +211,7 @@ export function ingestSubagentResponses(options: {
     samples.push({
       trial_key: trialKey,
       timestamp_utc: new Date().toISOString(),
-      target_id: `subagent:${claimed}`,
+      target_id: `subagent:${targetSlug}`,
       protocol: sourceMode === "subagent_self_audit" ? "subagent-self" : "external",
       claimed_model: claimed,
       reported_model: reportedModel,

@@ -31,10 +31,11 @@ description: >
    - **`hybrid`（多尺度混合距离）**：融合粗体素、精确色号、连续能量与语法格式，是 **Study S2 跨供应商/异构推理栈对比**（如同权重在不同云厂商 bf16/fp8/int4 主机间核验）的首选指标。
 4. **ABG 归因门限与防假归因**：偏离标称模型 ≠ 一定知道替身是谁。只有最近邻综合分越过严格门限（如 84 分）且拉开第二名差距，才能确认替身；**特别警惕高超散度（`excessDispersion > +0.08`）会人为拉低无偏 U 距离，切忌据此硬归因**。
 5. **两阶段独立复核（控制误报）**：30 题初筛越界后，另取**完全独立的 60 题新样本**复核（`--stage2-mode independent`），可将同标签真品误报率从 14/100 压至 1/100；切忌把初筛异常直接当作最终停用依据。
-6. **综合匹配度（Composite Match Score）**：报告中的 `matchScore` 已升级为面向普通用户的综合匹配度（并附带 `scoreBreakdown` 与原始 `rawColorMatchScore`）：底层融合 `u_reg_clipped`（70%）与 `hybrid`（30%）按标度无关曲线映射（$\tau \mapsto 75$、$1.35\tau \mapsto 59$），结合置换检验与 1-bit 验签正向佐证；对截胡 `pong` / 混流 / 超散度 / 盲测未过 ABG 门限设硬红线封顶；对非原生签名、系统提示词注入、非标 ID 等「非纯官转」特征采用**合计最多 `-15` 分的渠道扣分池**（避免把逆向真底座误杀成掉包）。**注：`subagent_self_audit` 子代理自检模式不计任何渠道遥测加扣分**（`channelSignalsExcluded: true`），仅基于色彩分布、置换检验、超散度与 ABG 门限评分。
+6. **综合匹配度（Composite Match Score）**：报告中的 `matchScore` 已升级为面向普通用户的综合匹配度（并附带 `scoreBreakdown` 与原始 `rawColorMatchScore`）：底层融合 `u_reg_clipped`（70%）与 `hybrid`（30%）按标度无关曲线映射（$\tau \mapsto 75$、$1.35\tau \mapsto 59$），结合置换检验与 1-bit 验签正向佐证；对截胡 `pong` 设硬红线封顶（15 分），对未通过 1:1 核验时的超散度 / 混流 / 缓存重放 / 盲测未过 ABG 门限设封顶（55–58 分；1:1 判定为 `match` 时仅作观测线索而不压分）；对非原生签名、系统提示词注入、非标 ID、正文漏出非官方控制标签与输出 Token 恒定锁死等「非纯官转」特征采用**合计最多 `-15` 分的渠道扣分池**（避免把逆向真底座误杀成掉包；`impossible_token_arithmetic` 仅作诊断观测而不参与扣分）。**注：`subagent_self_audit` 子代理自检模式不计任何渠道遥测加扣分**（`channelSignalsExcluded: true`），仅基于色彩分布、置换检验、超散度与 ABG 门限评分。
 7. **方法的真实盲区（必须坦诚告知用户）**：
-   - 黑盒颜色指纹无法 100% 区分**同一权重的不同思考预算档位**、**轻度量化（如 bf16 vs fp8/int4）**，也容易受到**网关/宿主机注入的长系统提示词**拉偏；
-   - 遇到疑似 Claude 渠道，务必结合 **Anthropic `/v1/messages` 的 1-bit 思考签名密码学校验** 一锤定音。
+   - 黑盒颜色指纹无法 100% 区分**同一权重的不同思考预算档位**、**轻度量化（如 bf16 vs fp8/int4）**、**GPT 同代 base 与 `-pro` 变体**（留出评测中二者颜色分布高度重叠），且同家族近亲替换存在约 **7–16% EER**（论文表 S15），也容易受到**网关/宿主机注入的长系统提示词**拉偏；
+   - 本工具题库、参考分布与调用顺序全部公开固定（论文补充材料 L 指出，从公开参考分布按题查表重放可绕过黑盒颜色检测），不能替代密钥签名等协议层核验；
+   - 遇到疑似 Claude 渠道，建议结合 **Anthropic `/v1/messages` 的 3 次调用 1-bit 思考签名校验**（先验证原样签名对照组返回 HTTP 200，再验证翻转 1 bit 返回 HTTP 400）；单端自检证明后端严格验签但无法排除自签自验，确认官方同源需用可信官方端点做**跨端互验**。
 
 ---
 
@@ -95,7 +96,7 @@ description: >
      ```
 6. **诚实汇报宿主偏移边界与无渠道评分口径**
    - `score --source-mode subagent_self_audit` 会自动启用**无渠道版综合匹配度**（`scoreBreakdown.channelSignalsExcluded = true`）：仅使用色彩融合基底分、置换检验置信度、色彩超散度与 ABG 归因门限，**绝不叠加思考签名、Token、response_id 或提示词注入等渠道项**（宿主机子代理无法读取底层接口遥测）。
-   - 必须结合 `caveat` 向用户说明：若高分吻合真品或高置信命中另一完全不同家族/档位模型，信号极强；若仅轻中度偏离且全库未归因，**不可草率定罪换芯**，优先提示宿主系统提示词/默认温度/内置思考的影响，并建议补测 `stealth` 或 `score-compare`。
+   - **必须明确披露方法学前提**：参考库与冻结阈值均在干净裸 API 下校准，而子代理答卷受宿主机长系统提示词、工具声明与默认温度影响（HuePrint 论文要求录入与审计使用同一包装）。因此若高分吻合真品或高置信命中另一完全不同家族/档位模型，信号极强（后者仍需裸 API 复核）；**若呈偏离且全库未归因，绝不可据此定罪换芯**，优先提示宿主包装偏移。在子代理自检场景下，如需进一步复核，优先**跨套件互补复核（`stealth` 32 题 + `quick` 30 题）**或跑同宿主 **`score-compare`**（同宿主包装偏移相互抵消）。
 
 ---
 
@@ -104,14 +105,15 @@ description: >
 **严禁拿到 CLI 的 `headline` 后原样抄一遍就交差！** 每当出现 `mismatch`、`suspicious`、未归因、或任何取证信号时，必须按以下三步自主深挖（常见模式与反误判指南见 `references/forensics-playbook.md`）：
 
 1. **逐条审查自动化旁路证据**：仔细检查 `forensics.findings`、`pairwiseMatrix`、`tokenStats`、`responseIdStats`、`syntaxStats`——重点盯防：
-   - 正文漏出的非官方控制标签（如 `<thinking_mode>enabled</thinking_mode>`）；
-   - 同站标称不同型号却在两两矩阵里几乎同分布（`suspectedSharedBackend: true`）；
-   - `output_tokens - reasoning_tokens` 算术不可能（如 7 字符 Hex 仅剩 1 token）；
+   - 正文漏出的非官方控制标签（如 `<thinking_mode>enabled</thinking_mode>`、`[INST]` 等逆向桥接/模板标签；开源模型正常的 `<think>` 思考块不会误报）；
+   - 同站标称不同型号却在两两矩阵里高度重叠（`suspectedSharedBackend: true`，属于强信号而非单独硬证据，需结合响应头/签名与参考库近亲距离交叉判断）；
+   - 未截断多色值调用一律上报恒定高位 `output_tokens`（如全锁死 64，`constant_pegged_output_tokens`），以及排除独立计费口径后的偏低可见 Token 差值线索；
    - 同站多模型跨 20 格点恒定输入 Token 差或异常中英文压缩比；
    - `msg_01` UUIDv7 排雷（合规 UUIDv7 ≠ 官方直连）；
    - 高超散度（`highDispersionUShrinkageRisk: true`）陷阱。
 2. **自主切片原始样本验证自己的猜想**：
-   - 主动读取 `--out` 落盘的原始样本 JSON，自己做针对性核查：例如把 `reasoning_tokens == 0` 和 `> 0` 拆开看、检查关键格点（`hex_random`/`rgb_random`/`hex_favorite`/`rgb_warm`）的实际色值分布、用 `$MP library show` 对照同家族旧版本（例如 Claude 5.5 站点是否吐出 Claude 4.6 标志性的 `#7A3F9D` / `#7B3FA0` 与 `147,x,y`）。
+   - 主动读取 `--out` 落盘的原始样本 JSON，自己做针对性核查：例如把 `reasoning_tokens == 0` 和 `> 0` 拆开看、检查关键格点（`hex_random`/`rgb_random`/`hex_favorite`/`rgb_warm`）的实际色值分布、用 `$MP library show` 对照同家族旧版本（例如 Claude 5.5 站点是否吐出 Claude 4.6 标志性的 `#7A3F9D` / `#7B3FA0` 与 `147,x,y`）；
+   - **警惕特征色命中率的多重比较陷阱**：拿 `signatureSwatches` 做集合包含比对前，务必先看 `library show` 返回的 `swatchExclusivity`（如 `#228B22`、`#191970` 被上百个模型共有，全命中毫无区分力；仅库内极少数模型共有的稀有色 `rareColorEvidence` / `modelCount <= 5` 才有辅助线索价值）。
 3. **主动查外部资料交叉求证**：
    - 一旦在原始响应、报错信息或协议特征里发现不明标签（如 `<thinking_mode>`）、陌生反代错误码、最新模型别名或特定平台（如 Kiro / Bedrock / OpenRouter / NewAPI）路由行为，**主动使用搜索工具或查资料核实其真实来源与机制**；
    - 向用户汇报时，必须**严格区分「样本内直接观测到的确定事实」与「结合外部资料做出的合理推断/待证假设」**，绝不把猜测写成实锤。
@@ -138,7 +140,7 @@ description: >
 
 ## 六、密钥与隐私安全红线
 
-- **优先用环境变量传 Key**：调用 CLI 时优先 `MODELPRISM_API_KEY=...` 或 `--api-key-env <VAR>`，尽量不要把明文 API Key 拼进命令行参数 `--api-key`；
+- **优先用命名环境变量或密钥文件传 Key**：CLI 优先级为显式参数（`--api-key-env` > `--api-key-file` > `--api-key`）高于默认环境变量（`MODELPRISM_API_KEY`）；调用时优先使用 `--api-key-env <VAR>`、`--api-key-file <path>` 或 `MODELPRISM_API_KEY=...`，尽量不要把明文 API Key 拼进命令行参数 `--api-key`；
 - **严禁复述密钥**：绝不在给用户的回复、Markdown 报告或日志总结中回显用户的 API Key 或敏感请求头（CLI 输出与落盘文件已内置自动脱敏）。
 
 ---

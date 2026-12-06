@@ -9,7 +9,8 @@ import {
 import { getStringFlag, type ParsedCliArgs } from "./args.js";
 
 /**
- * Resolve API key strictly prioritizing environment variables and key files over raw CLI flags.
+ * Resolve API key strictly prioritizing explicit CLI key flags (`--api-key-env`, `--api-key-file`,
+ * `--api-key`) over default ambient environment variables (`MODELPRISM_API_KEY*`).
  */
 export function resolveApiKey(
   args: ParsedCliArgs,
@@ -34,11 +35,6 @@ export function resolveApiKey(
     return fromNamedEnv;
   }
 
-  for (const envVar of defaultEnvVars) {
-    const fromDefaultEnv = process.env[envVar]?.trim();
-    if (fromDefaultEnv) return fromDefaultEnv;
-  }
-
   const keyFile = getStringFlag(args, fileFlag);
   if (keyFile) {
     const content = readFileSync(resolve(keyFile), "utf8").trim();
@@ -49,7 +45,16 @@ export function resolveApiKey(
   }
 
   const direct = getStringFlag(args, directFlag);
-  return direct || undefined;
+  if (direct) {
+    return direct;
+  }
+
+  for (const envVar of defaultEnvVars) {
+    const fromDefaultEnv = process.env[envVar]?.trim();
+    if (fromDefaultEnv) return fromDefaultEnv;
+  }
+
+  return undefined;
 }
 
 export function parseHeaderFlags(
